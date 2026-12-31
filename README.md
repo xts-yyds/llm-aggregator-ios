@@ -1,47 +1,29 @@
 # 大模型聚合（SwiftUI 原生 iOS）
 
-液态玻璃质感的大模型聚合聊天客户端：八家 AI Q 版动态背景、填中转站地址+密钥实时读取模型、双格式聊天、历史对话抽屉、班马楷体全局字体。桌面图标为 GLM 嘎啦嘛大头。原生端没有网页版右上角的手机端预览图标，右上角只有设置。网页版 Space 保留不动，这是原生端工程。
+按**最新网页手机版界面**重做的原生客户端，不是早期旧版。桌面图标 GLM 嘎啦嘛大头，包名 `llm.aggregator`，APP 名「大模型聚合」，版本 1.0 / 构建 1，高刷已开。原生端没有网页版右上角的手机端预览图标。
+
+## 最新手机版界面
+
+- 顶部单个胶囊：左历史、中间头像+外号+模型名（点开选模型，模型名 `-` 显示为 `.`）、云同步、设置；无第二个胶囊、无悬停长方块。
+- AI娘切换可折叠、默认收起；展开两行四列，外号大字（大小姐/大肥鱼/龙娘/哈基米/嘎啦嘛/小G/月之暗面娘/千问大小姐）+原名小字，已配置绿点，长按任意一家逐家设置 API；单 API 模式隐藏切换行。
+- 八家 Q 版动态背景、透明底头像、班马楷体全局、液态玻璃、磨砂深色气泡、底部悬浮输入胶囊（占位「和大小姐聊聊…」随当前家变化），无小字说明。
+
+## 同步的最新功能
+
+- **账号云同步**（ai.vivo50.vip，与网页后台同一账号）：登录/注册只提示用户名最少2位、密码最少6位，右侧 ✓/✕；登录永久在线，只有手动退出才下线；登录自动拉八家 API 配置（后台默认模型优先）与聊天历史合并，变更自动推送；「我的数据」对话/消息/产物统计 + 立即同步。
+- **单/多 API**：设置里切换；多 API 八家逐家填地址/密钥，检测模型显示「对接成功 ✓ 读到N个模型」，打钩选默认模型，倍率自动读取显示；单 API 填好检测实时读模型。
+- **历史对话**：左上角抽屉，标题按第一句话自动精简且完整换行显示（手动改名不被覆盖），长按弹出重命名/删除，删除确认后进网页后台回收站（App 内无回收站入口），模型/预览/条数/日期齐全，当前对话家族色高亮无描边。
+- **聊天**：流式边生成边显示；输出上限拉满、撞上限/代码块未闭合自动续写拼接（最多 12 轮，续写只带尾巴不整段重发），续不动有「▶ 继续输出」；401/429/超时不重试、200 空回复不换格式重发、生成中重复发送不新发，防重复扣费；OpenAI/Anthropic 双格式自动适配。
+- **交付**：代码顶栏包住气泡、交付命名、胶囊固定一排（全屏查看代码 / 全屏查看可视化界面 / 复制），代码区内部滚动；全屏代码有「全选」；HTML 用原生 WKWebView 运行可操作；图片点开全屏、视频/音频直接播放、文件链接卡片。
 
 ## 素材本地化
 
-全部素材均随 App 本地打包、离线可用，不在线加载：八家 AI 形象在 `Assets.xcassets/*.imageset`（本地 PNG，代码用 `Image(family.assetName)` 读取），桌面图标在 `AppIcon.appiconset`，班马楷体在 `Fonts/W5.ttf` 并经 Info.plist `UIAppFonts` 注册。工程无 AsyncImage、无远程图片/字体 URL、无 On-Demand Resources；联网仅用于用户填写的中转站 API（读模型与聊天）。
+全部素材随 App 本地打包、不在线加载：八家形象 `Assets.xcassets/*.imageset`、GLM 大头图标 `AppIcon.appiconset`（全尺寸）、班马楷体 `Fonts/W5.ttf`。联网仅用于中转站 API、云同步账号与交付内容里的媒体链接。
 
 ## 打开与编译
 
-1. 解压后用 Xcode 15+（推荐 16）打开 `LLMAggregator.xcodeproj`。
-2. 选中工程 → `LLMAggregator` Target → **Signing & Capabilities**：选自己的 Team（免费 Apple ID 也行）；如 Bundle Identifier 冲突，包名已设为 `llm.aggregator`（与大模型后台 `LLMAggregator.ADMIN` 分开，可同时安装）。
-3. 选模拟器或真机，⌘R 运行。部署目标 iOS 17.0。已开启 ProMotion 高刷（Info.plist `CADisableMinimumFrameDurationOnPhone = true`），支持 120Hz 的 iPhone 上滚动与动画按 120Hz 渲染。
+1. Xcode 15+（推荐 16）打开 `LLMAggregator.xcodeproj`。
+2. Target → Signing & Capabilities 选自己的 Team；包名已设 `llm.aggregator`（与大模型后台 `LLMAggregator.ADMIN` 分开，可同时安装）。
+3. 部署目标 iOS 17.0；`CADisableMinimumFrameDurationOnPhone = true` 已开 ProMotion 120Hz。
 
-> 本工程在 Linux 环境编写，未能用 Xcode 实机编译验证；如遇报错把报错发回来即可修。
-
-## 使用
-
-- 右上角设置：填接口地址（如 `https://uuapi.io/v1`，只填域名 `uuapi.io` 也行，粘完整路径会自动整理）+ API 密钥，填好**自动实时读取** `/v1/models` 并选中第一个模型；「测试连接」就是重新拉模型列表，不消耗对话额度。
-- 模型条点开选模型，名字完整换行显示；按模型名自动匹配八家形象与背景配色。
-- 八家切换按钮常显，不填 API 也能点选换形象；填了 API 后点哪家自动切到那家的模型。
-- 左上角展开历史对话抽屉：新建、切换、删除，记录保存在本机 Documents，重启不丢。
-- 聊天先走 OpenAI 兼容 `/v1/chat/completions`，失败自动换 Anthropic 原生 `/v1/messages`，两个都失败会显示真实报错。
-
-## 安全
-
-- API 密钥只存本机 **Keychain**（`KeychainStore.swift`），代码里没有任何密钥；地址与历史记录存本机。
-- 原生 URLSession 直连中转站，没有网页沙盒/CORS 限制，不需要服务端转发。
-- Info.plist 开了 `NSAllowsArbitraryLoads` 以兼容 http 中转站；只用 https 中转站的话可以关掉。
-
-## 结构
-
-```
-LLMAggregator.xcodeproj/        Xcode 工程（含共享 Scheme）
-LLMAggregator/
-  LLMAggregatorApp.swift        入口 + 字体注册兜底
-  ContentView.swift             主界面/动态背景/历史抽屉/模型选择/设置（液态玻璃）
-  ChatStore.swift               状态、历史持久化、自动读模型、发送
-  APIClient.swift               /v1/models + 双格式聊天
-  KeychainStore.swift           密钥 Keychain 存取
-  Models.swift                  八家 AI 定义、对话/消息模型、班马楷体
-  Assets.xcassets/              八家 Q 版形象 PNG + AppIcon + AccentColor
-  Fonts/W5.ttf                  字魂班马楷体 W5（Info.plist UIAppFonts 注册）
-  Info.plist
-```
-
-选中反馈（历史对话/模型/八家按钮）只用家族色高亮底色+柔和阴影，无描边边框。
+> Linux 环境编写，未能用 Xcode 实机编译验证；报错发回来即可修。API 密钥与云同步 token 只存 Keychain，代码无任何密钥。

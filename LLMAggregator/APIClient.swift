@@ -8,20 +8,28 @@ enum APIError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidBaseURL: return "接口地址不正确，请填如 https://uuapi.io/v1 或只填域名"
+        case .invalidBaseURL: return "接口地址不正确"
         case .http(let status, let body): return "接口返回 \(status)：\(body)"
         case .emptyReply: return "接口没有返回内容"
         case .message(let text): return text
         }
     }
+    var statusCode: Int? {
+        if case .http(let s, _) = self { return s }
+        return nil
+    }
 }
 
-/// 中转站客户端：原生 URLSession 直连（无网页沙盒/CORS 限制）。
-/// 支持 OpenAI 兼容格式与 Anthropic 原生格式，自动适配。
+/// 中转站客户端：原生 URLSession 直连，流式 SSE 边生成边显示。
+/// 防重复扣费：401/429/超时不重试；200 但没解析到文本不换格式重发；
+/// 只有 400/404/405/422 等明确未生成的格式错误才换 Anthropic 格式。
 struct APIClient {
-    var session: URLSession = .shared
-
-    // MARK: - 地址 / 密钥整理
+    private var session: URLSession {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 180        // 连续 180 秒一个字都不出才断
+        cfg.timeoutIntervalForResource = 7200      // 总时长接近不限制
+        return URLSession(configuration: cfg)
+    }
 
     static func cleanKey(_ raw: String) -> String {
         var key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -32,8 +40,6 @@ struct APIClient {
         return key.filter { !$0.isWhitespace }
     }
 
-    /// 把用户填的地址整理成根地址：https://uuapi.io/v1、https://uuapi.io、
-    /// https://uuapi.io/v1/models 都能识别。
     static func normalizedBase(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         s = s.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
@@ -51,15 +57,15 @@ struct APIClient {
     }
 
     private func endpoint(base: String, path: String) throws -> URL {
-        guard let root = Self.normalizedBase(base),
-              let url = URL(string: root + path) else { throw APIError.invalidBaseURL }
+        guard let root = Self.normalizedBase(base), let url = URL(string: root + path) else {
+            throw APIError.invalidBaseURL
+        }
         return url
     }
 
     private func request(url: URL, key: String, method: String = "GET", body: Data? = nil, anthropic: Bool = false) -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 120
         req.setValue("Bearer \(Self.cleanKey(key))", forHTTPHeaderField: "Authorization")
         if anthropic {
             req.setValue(Self.cleanKey(key), forHTTPHeaderField: "x-api-key")
@@ -72,15 +78,6 @@ struct APIClient {
         return req
     }
 
-    private func perform(_ req: URLRequest) async throws -> Data {
-        let (data, response) = try await session.data(for: req)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw APIError.http(status: http.statusCode, body: Self.extractError(text))
-        }
-        return data
-    }
-
     static func extractError(_ text: String) -> String {
         if let data = text.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -90,74 +87,165 @@ struct APIClient {
         return String(text.prefix(300))
     }
 
-    // MARK: - 实时读取模型列表
+    // MARK: - 实时读取模型列表（只拉列表，不耗对话额度）
 
     func listModels(base: String, key: String) async throws -> [String] {
         let url = try endpoint(base: base, path: "/v1/models")
-        let data = try await perform(request(url: url, key: key))
+        let (data, response) = try await session.data(for: request(url: url, key: key))
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError.http(status: http.statusCode,
+                                body: Self.extractError(String(data: data, encoding: .utf8) ?? ""))
+        }
         struct ModelList: Decodable {
             struct Item: Decodable { let id: String }
             let data: [Item]
         }
-        let list = try JSONDecoder().decode(ModelList.self, from: data)
-        return list.data.map(\.id)
+        return try JSONDecoder().decode(ModelList.self, from: data).data.map(\.id)
     }
 
-    // MARK: - 聊天（双格式自动适配）
+    // MARK: - 流式聊天，返回 finish_reason / stop_reason
 
-    func chat(base: String, key: String, model: String, messages: [ChatMessage]) async throws -> String {
+    func streamChat(base: String, key: String, model: String, messages: [ChatMessage],
+                    onDelta: @escaping (String) -> Void) async throws -> String {
         do {
-            return try await chatOpenAI(base: base, key: key, model: model, messages: messages)
-        } catch {
-            // OpenAI 格式失败时自动换 Anthropic 原生格式再试
-            do {
-                return try await chatAnthropic(base: base, key: key, model: model, messages: messages)
-            } catch let anthropicError {
-                // 两个都失败：把两个真实报错都告诉用户，方便定位
-                throw APIError.message("OpenAI 格式：\(error.localizedDescription)\nAnthropic 格式：\(anthropicError.localizedDescription)")
+            return try await streamOpenAI(base: base, key: key, model: model, messages: messages,
+                                          maxTokens: 65536, onDelta: onDelta)
+        } catch let error as APIError {
+            // 输出上限被拒：降档到不设上限再发（明确未生成，不重复扣费）
+            let desc = (error.errorDescription ?? "").lowercased()
+            if error.statusCode == 400, desc.contains("max_tokens") || desc.contains("max tokens") {
+                return try await streamOpenAI(base: base, key: key, model: model, messages: messages,
+                                              maxTokens: nil, onDelta: onDelta)
             }
+            // 只有明确未生成的格式错误才换 Anthropic；401/429/超时/空回复绝不重发
+            if let s = error.statusCode, [400, 404, 405, 422].contains(s) {
+                return try await streamAnthropic(base: base, key: key, model: model, messages: messages,
+                                                 maxTokens: 65536, onDelta: onDelta)
+            }
+            throw error
         }
     }
 
-    private func chatOpenAI(base: String, key: String, model: String, messages: [ChatMessage]) async throws -> String {
+    private func streamOpenAI(base: String, key: String, model: String, messages: [ChatMessage],
+                              maxTokens: Int?, onDelta: @escaping (String) -> Void) async throws -> String {
         let url = try endpoint(base: base, path: "/v1/chat/completions")
-        let payload: [String: Any] = [
+        var payload: [String: Any] = [
             "model": model,
+            "stream": true,
             "messages": messages.map { ["role": $0.role.rawValue, "content": $0.content] }
         ]
+        if let maxTokens { payload["max_tokens"] = maxTokens }
         let body = try JSONSerialization.data(withJSONObject: payload)
-        let data = try await perform(request(url: url, key: key, method: "POST", body: body))
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = obj["choices"] as? [[String: Any]],
-              let message = choices.first?["message"] as? [String: Any] else {
-            throw APIError.emptyReply
+        let (bytes, response) = try await session.bytes(for: request(url: url, key: key, method: "POST", body: body))
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var text = ""
+            for try await line in bytes.lines { text += line }
+            throw APIError.http(status: http.statusCode, body: Self.extractError(text))
         }
-        if let content = message["content"] as? String, !content.isEmpty { return content }
-        if let parts = message["content"] as? [[String: Any]] {
-            let text = parts.compactMap { $0["text"] as? String }.joined()
-            if !text.isEmpty { return text }
+        var got = false
+        var finish = ""
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let json = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if json == "[DONE]" { break }
+            guard let data = json.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = obj["choices"] as? [[String: Any]],
+                  let choice = choices.first else { continue }
+            if let fr = choice["finish_reason"] as? String, !fr.isEmpty { finish = fr }
+            let delta = (choice["delta"] as? [String: Any]) ?? (choice["message"] as? [String: Any]) ?? [:]
+            if let content = delta["content"] as? String, !content.isEmpty {
+                got = true; onDelta(content)
+            } else if let parts = delta["content"] as? [[String: Any]] {
+                let text = parts.compactMap { $0["text"] as? String }.joined()
+                if !text.isEmpty { got = true; onDelta(text) }
+            }
         }
-        throw APIError.emptyReply
+        if !got { throw APIError.emptyReply }   // 200 空回复：不换格式重发，避免重复扣费
+        return finish
     }
 
-    private func chatAnthropic(base: String, key: String, model: String, messages: [ChatMessage]) async throws -> String {
+    private func streamAnthropic(base: String, key: String, model: String, messages: [ChatMessage],
+                                 maxTokens: Int, onDelta: @escaping (String) -> Void) async throws -> String {
         let url = try endpoint(base: base, path: "/v1/messages")
         let system = messages.filter { $0.role == .system }.map(\.content).joined(separator: "\n")
         var payload: [String: Any] = [
             "model": model,
-            "max_tokens": 4096,
+            "max_tokens": maxTokens,
+            "stream": true,
             "messages": messages.filter { $0.role != .system }
                 .map { ["role": $0.role.rawValue, "content": $0.content] }
         ]
         if !system.isEmpty { payload["system"] = system }
         let body = try JSONSerialization.data(withJSONObject: payload)
-        let data = try await perform(request(url: url, key: key, method: "POST", body: body, anthropic: true))
-        guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let blocks = obj["content"] as? [[String: Any]] else {
-            throw APIError.emptyReply
+        let (bytes, response) = try await session.bytes(for: request(url: url, key: key, method: "POST", body: body, anthropic: true))
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var text = ""
+            for try await line in bytes.lines { text += line }
+            throw APIError.http(status: http.statusCode, body: Self.extractError(text))
         }
-        let text = blocks.compactMap { $0["text"] as? String }.joined()
-        guard !text.isEmpty else { throw APIError.emptyReply }
-        return text
+        var got = false
+        var finish = ""
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let json = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            guard let data = json.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            if let delta = obj["delta"] as? [String: Any] {
+                if let text = delta["text"] as? String, !text.isEmpty { got = true; onDelta(text) }
+                if let sr = delta["stop_reason"] as? String, !sr.isEmpty { finish = sr }
+            }
+            if let block = obj["content_block"] as? [String: Any],
+               let text = block["text"] as? String, !text.isEmpty {
+                got = true; onDelta(text)
+            }
+        }
+        if !got { throw APIError.emptyReply }
+        return finish
+    }
+}
+
+// MARK: - 云同步账号（ai.vivo50.vip，与网页后台同一账号；登录永久在线，只有手动退出才下线）
+
+struct CloudClient {
+    static let base = "https://ai.vivo50.vip"
+
+    private func call(path: String, method: String, token: String = "", body: Any? = nil) async throws -> [String: Any] {
+        guard let url = URL(string: Self.base + path) else { throw APIError.invalidBaseURL }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 60
+        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw APIError.http(status: http.statusCode,
+                                body: (obj["error"] as? String) ?? Self.extract(data))
+        }
+        return obj
+    }
+
+    private static func extract(_ data: Data) -> String {
+        APIClient.extractError(String(data: data, encoding: .utf8) ?? "")
+    }
+
+    func auth(register: Bool, username: String, password: String) async throws -> (token: String, username: String) {
+        let obj = try await call(path: register ? "/api/auth/register" : "/api/auth/login",
+                                 method: "POST", body: ["username": username, "password": password])
+        guard let token = obj["token"] as? String, !token.isEmpty else { throw APIError.emptyReply }
+        return (token, (obj["username"] as? String) ?? username)
+    }
+
+    func getData(token: String, kind: String) async throws -> Any? {
+        let obj = try await call(path: "/api/me/\(kind)", method: "GET", token: token)
+        return obj["data"]
+    }
+
+    func putData(token: String, kind: String, data: Any) async throws {
+        _ = try await call(path: "/api/me/\(kind)", method: "PUT", token: token, body: ["data": data])
     }
 }

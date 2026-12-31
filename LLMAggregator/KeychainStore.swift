@@ -1,13 +1,12 @@
 import Foundation
 import Security
 
-/// API 密钥只存 Keychain，绝不写进代码 / UserDefaults / 文件。
+/// 密钥与云同步 token 只存 Keychain，绝不写进代码 / UserDefaults / 文件。
+/// 按 account 分开存：每家 API 一把、单 API 一把、云同步 token 一把。
 enum KeychainStore {
-    private static let service = "com.example.LLMAggregator"
-    private static let account = "relay-api-key"
+    private static let service = "llm.aggregator"
 
-    static func save(_ value: String) {
-        let data = Data(value.utf8)
+    static func save(_ value: String, account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -16,12 +15,12 @@ enum KeychainStore {
         SecItemDelete(query as CFDictionary)
         guard !value.isEmpty else { return }
         var attrs = query
-        attrs[kSecValueData as String] = data
+        attrs[kSecValueData as String] = Data(value.utf8)
         attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(attrs as CFDictionary, nil)
     }
 
-    static func load() -> String {
+    static func load(account: String) -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -36,5 +35,5 @@ enum KeychainStore {
         return value
     }
 
-    static func delete() { save("") }
+    static func delete(account: String) { save("", account: account) }
 }

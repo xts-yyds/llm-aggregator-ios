@@ -1,34 +1,38 @@
 import SwiftUI
 
+// MARK: - 八家 AI（外号为定版称呼，顺序与网页手机版一致）
+
 enum AIFamily: String, CaseIterable, Codable, Identifiable {
-    case claude, deepseek, gemini, glm, gpt, grok, kimi, qwen
+    case claude, deepseek, gpt, gemini, glm, grok, kimi, qwen
 
     var id: String { rawValue }
     var assetName: String { rawValue }
 
-    var displayName: String {
+    /// 外号（大字）
+    var nickname: String {
         switch self {
-        case .claude: return "Claude"
-        case .deepseek: return "DeepSeek 大肥鱼"
-        case .gemini: return "Gemini"
-        case .glm: return "GLM 嘎啦嘛"
-        case .gpt: return "GPT"
-        case .grok: return "Grok"
-        case .kimi: return "Kimi"
-        case .qwen: return "千问"
+        case .claude: return "大小姐"
+        case .deepseek: return "大肥鱼"
+        case .gpt: return "龙娘"
+        case .gemini: return "哈基米"
+        case .glm: return "嘎啦嘛"
+        case .grok: return "小G"
+        case .kimi: return "月之暗面娘"
+        case .qwen: return "千问大小姐"
         }
     }
 
-    var shortName: String {
+    /// 原名（小字）
+    var originalName: String {
         switch self {
         case .claude: return "Claude"
-        case .deepseek: return "大肥鱼"
-        case .gemini: return "Gemini"
-        case .glm: return "嘎啦嘛"
+        case .deepseek: return "DeepSeek"
         case .gpt: return "GPT"
+        case .gemini: return "Gemini"
+        case .glm: return "GLM"
         case .grok: return "Grok"
         case .kimi: return "Kimi"
-        case .qwen: return "千问"
+        case .qwen: return "千问 Qwen"
         }
     }
 
@@ -36,9 +40,9 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .claude: return "今天想聊点什么呀？"
         case .deepseek: return "大肥鱼来陪主人啦～"
+        case .gpt: return "随时待命！"
         case .gemini: return "灵感闪闪发光✨"
         case .glm: return "嘎啦嘛醒啦…"
-        case .gpt: return "随时待命！"
         case .grok: return "来点不一样的？"
         case .kimi: return "长文交给我吧"
         case .qwen: return "千问在此，请讲～"
@@ -47,27 +51,27 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
 
     var primary: Color {
         switch self {
-        case .claude: return Color(red: 0.93, green: 0.52, blue: 0.32)
-        case .deepseek: return Color(red: 0.25, green: 0.55, blue: 0.95)
-        case .gemini: return Color(red: 0.45, green: 0.42, blue: 0.95)
-        case .glm: return Color(red: 0.10, green: 0.72, blue: 0.62)
-        case .gpt: return Color(red: 0.12, green: 0.72, blue: 0.55)
-        case .grok: return Color(red: 0.35, green: 0.35, blue: 0.42)
-        case .kimi: return Color(red: 0.55, green: 0.35, blue: 0.90)
-        case .qwen: return Color(red: 0.62, green: 0.30, blue: 0.85)
+        case .claude: return Color(red: 1.00, green: 0.62, blue: 0.36)
+        case .deepseek: return Color(red: 0.30, green: 0.70, blue: 1.00)
+        case .gpt: return Color(red: 0.25, green: 0.84, blue: 0.56)
+        case .gemini: return Color(red: 0.60, green: 0.42, blue: 1.00)
+        case .glm: return Color(red: 1.00, green: 0.49, blue: 0.61)
+        case .grok: return Color(red: 1.00, green: 0.79, blue: 0.30)
+        case .kimi: return Color(red: 0.49, green: 0.60, blue: 1.00)
+        case .qwen: return Color(red: 1.00, green: 0.48, blue: 0.30)
         }
     }
 
     var secondary: Color {
         switch self {
-        case .claude: return Color(red: 1.00, green: 0.78, blue: 0.58)
-        case .deepseek: return Color(red: 0.55, green: 0.85, blue: 1.00)
-        case .gemini: return Color(red: 0.95, green: 0.55, blue: 0.85)
-        case .glm: return Color(red: 0.55, green: 0.95, blue: 0.80)
-        case .gpt: return Color(red: 0.55, green: 0.95, blue: 0.75)
-        case .grok: return Color(red: 0.75, green: 0.78, blue: 0.88)
-        case .kimi: return Color(red: 0.95, green: 0.65, blue: 0.95)
-        case .qwen: return Color(red: 0.95, green: 0.60, blue: 0.90)
+        case .claude: return Color(red: 1.00, green: 0.85, blue: 0.68)
+        case .deepseek: return Color(red: 0.68, green: 0.90, blue: 1.00)
+        case .gpt: return Color(red: 0.66, green: 0.98, blue: 0.82)
+        case .gemini: return Color(red: 0.96, green: 0.66, blue: 0.98)
+        case .glm: return Color(red: 0.72, green: 0.98, blue: 0.86)
+        case .grok: return Color(red: 1.00, green: 0.90, blue: 0.62)
+        case .kimi: return Color(red: 0.82, green: 0.72, blue: 1.00)
+        case .qwen: return Color(red: 1.00, green: 0.76, blue: 0.58)
         }
     }
 
@@ -85,25 +89,101 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+// MARK: - 每家 API 配置
+
+struct ProviderConfig: Codable, Equatable {
+    var baseUrl: String = ""
+    var apiKey: String = ""
+    var model: String = ""
+    var ratio: Double? = nil
+    var ratioGroup: String = ""
+    var models: [String] = []
+
+    var isConfigured: Bool {
+        !baseUrl.trimmingCharacters(in: .whitespaces).isEmpty
+            && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    var ratioText: String {
+        guard let r = ratio, r > 0 else { return "" }
+        let s = String(format: "%.4f", r)
+            .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
+        return "×" + s
+    }
+}
+
+// MARK: - 对话 / 消息（字段与网页端云同步一致：id 字符串、毫秒时间戳、deletedAt 进后台回收站）
+
 struct ChatMessage: Identifiable, Codable, Equatable {
     enum Role: String, Codable { case user, assistant, system }
-    var id: UUID = UUID()
+    var id: String = UUID().uuidString
     var role: Role
     var content: String
-    var createdAt: Date = Date()
+    var createdAt: Double = Date().timeIntervalSince1970 * 1000
+    var partial: Bool = false
 }
 
 struct Conversation: Identifiable, Codable, Equatable {
-    var id: UUID = UUID()
+    var id: String = UUID().uuidString
     var title: String = "新对话"
-    var modelID: String = ""
+    var model: String = ""
     var family: AIFamily = .claude
     var messages: [ChatMessage] = []
-    var updatedAt: Date = Date()
+    var updatedAt: Double = Date().timeIntervalSince1970 * 1000
+    var deletedAt: Double? = nil
+    var manualTitle: Bool = false
+
+    var isDeleted: Bool { (deletedAt ?? 0) > 0 }
+    var lastPreview: String {
+        let t = messages.last?.content ?? ""
+        return t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+}
+
+// MARK: - 显示小工具
+
+/// 模型名显示时把 - 换成 .（只改显示，调用仍用真名）
+func dispModel(_ model: String) -> String {
+    model.replacingOccurrences(of: "-", with: ".")
+}
+
+/// 对话名按第一句话自动精简：去掉寒暄/客套前缀、链接、代码块，整句完整作标题不截断
+func autoTitle(from text: String) -> String {
+    var s = text
+    s = s.replacingOccurrences(of: "```[\\s\\S]*?```", with: " ", options: .regularExpression)
+    s = s.replacingOccurrences(of: "https?://\\S+", with: " ", options: .regularExpression)
+    s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    let prefixes = ["请帮我", "帮我", "麻烦你", "麻烦", "请你", "请", "能不能", "可以帮我", "你好", "您好", "hi", "hello"]
+    var changed = true
+    while changed {
+        changed = false
+        for p in prefixes where s.lowercased().hasPrefix(p) {
+            s = String(s.dropFirst(p.count)).trimmingCharacters(in: CharacterSet(charactersIn: " ，,。:：、"))
+            changed = true
+        }
+    }
+    return s.isEmpty ? "新对话" : s
+}
+
+/// 代码顶栏交付命名：优先取代码里的 <title> / 一级标题，否则语言交付
+func deliveryTitle(lang: String, code: String) -> String {
+    if let r = code.range(of: "<title>([^<]+)</title>", options: [.regularExpression, .caseInsensitive]) {
+        let t = String(code[r]).replacingOccurrences(of: "</?title>", with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty { return t + " · 网页交付" }
+    }
+    for line in code.split(separator: "\n").prefix(30) {
+        let l = line.trimmingCharacters(in: .whitespaces)
+        if l.hasPrefix("# ") { return String(l.dropFirst(2)) + " · 交付" }
+    }
+    let name = lang.isEmpty ? "代码" : lang
+    return name + " · 交付"
 }
 
 extension Font {
-    /// 字魂班马楷体 W5（PostScript 名 ZHBanMaKaiTi-W5，已随包打包并在 Info.plist 注册）
+    /// 字魂班马楷体 W5（随包本地打包，Info.plist UIAppFonts 注册）
     static func banma(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         .custom("ZHBanMaKaiTi-W5", size: size).weight(weight)
     }
