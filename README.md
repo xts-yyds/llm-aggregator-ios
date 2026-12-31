@@ -2,6 +2,10 @@
 
 液态玻璃质感的大模型聚合聊天客户端：八家 AI Q 版动态背景、填中转站地址+密钥实时读取模型、双格式聊天、历史对话抽屉、班马楷体全局字体。桌面图标为 GLM 嘎啦嘛大头。原生端没有网页版右上角的手机端预览图标，右上角只有设置。网页版 Space 保留不动，这是原生端工程。
 
+## 素材本地化
+
+全部素材均随 App 本地打包、离线可用，不在线加载：八家 AI 形象在 `Assets.xcassets/*.imageset`（本地 PNG，代码用 `Image(family.assetName)` 读取），桌面图标在 `AppIcon.appiconset`，班马楷体在 `Fonts/W5.ttf` 并经 Info.plist `UIAppFonts` 注册。工程无 AsyncImage、无远程图片/字体 URL、无 On-Demand Resources；联网仅用于用户填写的中转站 API（读模型与聊天）。
+
 ## 打开与编译
 
 1. 解压后用 Xcode 15+（推荐 16）打开 `LLMAggregator.xcodeproj`。
