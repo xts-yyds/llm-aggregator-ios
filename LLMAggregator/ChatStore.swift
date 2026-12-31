@@ -453,10 +453,11 @@ final class ChatStore: ObservableObject {
         guard let dict = raw as? [String: Any],
               let list = dict["convs"] as? [[String: Any]] else { return }
         if let p = dict["purged"] as? [[String: Any]] { purged = p }
-        let tomb: [String: Double] = Dictionary(uniqueKeysWithValues: purged.compactMap { x in
-            guard let id = x["id"] as? String else { return nil }
-            return (id, (x["at"] as? NSNumber)?.doubleValue ?? 0)
-        })
+        var tomb: [String: Double] = [:]
+        for x in purged {
+            guard let id = x["id"] as? String else { continue }
+            tomb[id] = max(tomb[id] ?? 0, (x["at"] as? NSNumber)?.doubleValue ?? 0)
+        }
         for item in list {
             guard let id = item["id"] as? String else { continue }
             let updated = (item["updatedAt"] as? NSNumber)?.doubleValue ?? 0

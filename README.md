@@ -27,3 +27,6 @@
 3. 部署目标 iOS 17.0；`CADisableMinimumFrameDurationOnPhone = true` 已开 ProMotion 120Hz。
 
 > Linux 环境编写，未能用 Xcode 实机编译验证；报错发回来即可修。API 密钥与云同步 token 只存 Keychain，代码无任何密钥。
+
+## 界面（2027-01-01 重做）
+全界面对齐网页手机版液态玻璃：极光动态背景+粒子+Q版形象呼吸浮动、单胶囊顶栏、AI娘可折叠两行四列、磨砂深色气泡+iMessage尾角、悬浮输入胶囊、2秒悬浮气泡提示；历史抽屉/模型选择/设置/逐家API/账号云同步全部玻璃卡片自定义界面，不用系统 Form/List/导航栏默认样式。素材全部本地打包，图标 GLM 嘎啦嘛大头，包名 llm.aggregator，版本 1.0/构建1，高刷开启，无手机端预览图标。
