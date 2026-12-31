@@ -1,12 +1,12 @@
-# 大模型聚合（SwiftUI 原生 iOS）
+# 大模型后台（SwiftUI 原生 iOS）
 
-液态玻璃质感的大模型聚合聊天客户端：八家 AI Q 版动态背景、填中转站地址+密钥实时读取模型、双格式聊天、历史对话抽屉、班马楷体全局字体。网页版 Space 保留不动，这是原生端工程。
+液态玻璃质感的大模型后台聊天客户端：八家 AI Q 版动态背景、填中转站地址+密钥实时读取模型、双格式聊天、历史对话抽屉、班马楷体全局字体。网页版 Space 保留不动，这是原生端工程。
 
 ## 打开与编译
 
 1. 解压后用 Xcode 15+（推荐 16）打开 `LLMAggregator.xcodeproj`。
 2. 选中工程 → `LLMAggregator` Target → **Signing & Capabilities**：选自己的 Team（免费 Apple ID 也行）；如 Bundle Identifier 冲突，把 `com.example.LLMAggregator` 改成自己的。
-3. 选模拟器或真机，⌘R 运行。部署目标 iOS 17.0。
+3. 选模拟器或真机，⌘R 运行。部署目标 iOS 17.0。已开启 ProMotion 高刷（Info.plist `CADisableMinimumFrameDurationOnPhone = true`），支持 120Hz 的 iPhone 上滚动与动画按 120Hz 渲染。
 
 > 本工程在 Linux 环境编写，未能用 Xcode 实机编译验证；如遇报错把报错发回来即可修。
 

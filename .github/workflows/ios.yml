@@ -43,8 +43,8 @@ jobs:
           rm -rf Payload
           mkdir Payload
           cp -R "$APP" Payload/
-          zip -qry "大模型聚合-unsigned.ipa" Payload
-          ls -lh "大模型聚合-unsigned.ipa"
+          zip -qry "大模型后台-unsigned.ipa" Payload
+          ls -lh "大模型后台-unsigned.ipa"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$APP/Info.plist"
 
@@ -52,13 +52,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: llm-aggregator-ipa
-          path: 大模型聚合-unsigned.ipa
+          path: 大模型后台-unsigned.ipa
           retention-days: 30
 
       - name: Create release with IPA
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ios-build-${{ github.run_number }}
-          name: 大模型聚合 iOS 未签名包 #${{ github.run_number }}
+          name: 大模型后台 iOS 未签名包 #${{ github.run_number }}
           make_latest: true
-          files: 大模型聚合-unsigned.ipa
+          files: 大模型后台-unsigned.ipa
