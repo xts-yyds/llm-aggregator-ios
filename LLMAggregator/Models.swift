@@ -182,9 +182,3 @@ func deliveryTitle(lang: String, code: String) -> String {
     return name + " · 交付"
 }
 
-extension Font {
-    /// 字魂班马楷体 W5（随包本地打包，Info.plist UIAppFonts 注册）
-    static func banma(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        .custom("ZHBanMaKaiTi-W5", size: size).weight(weight)
-    }
-}

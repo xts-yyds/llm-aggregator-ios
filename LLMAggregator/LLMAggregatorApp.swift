@@ -13,7 +13,7 @@ struct LLMAggregatorApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
-                .font(.banma(17))
+                .font(.app(.body))
         }
     }
 

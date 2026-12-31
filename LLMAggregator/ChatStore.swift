@@ -250,8 +250,9 @@ final class ChatStore: ObservableObject {
                 let finish = try await client.streamChat(base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history) { [weak self] delta in
                     Task { @MainActor in self?.appendDelta(delta, convID: convID, msgID: assistantID) }
                 }
-                // 等最后一批 delta 落地
+                // 等最后一批 delta 落地并刷出缓冲
                 try? await Task.sleep(nanoseconds: 120_000_000)
+                flushPendingDelta()
                 let content = messageContent(convID: convID, msgID: assistantID)
                 let hitLimit = ["length", "max_tokens", "max_output_tokens"].contains(finish)
                 let unclosed = content.components(separatedBy: "```").count % 2 == 0 && content.contains("```")
@@ -261,6 +262,7 @@ final class ChatStore: ObservableObject {
                 }
                 break
             } catch {
+                flushPendingDelta()
                 if Task.isCancelled { break }
                 let content = messageContent(convID: convID, msgID: assistantID)
                 if content.isEmpty {
@@ -292,10 +294,30 @@ final class ChatStore: ObservableObject {
         return out
     }
 
+    // 流式 delta 先缓冲、每 80ms 合并刷一次界面，避免逐 token 全量重排掉帧
+    private var pendingDelta = ""
+    private var pendingTarget: (convID: String, msgID: String)? = nil
+    private var flushTask: Task<Void, Never>? = nil
+
     private func appendDelta(_ delta: String, convID: String, msgID: String) {
-        guard let i = conversations.firstIndex(where: { $0.id == convID }),
-              let j = conversations[i].messages.firstIndex(where: { $0.id == msgID }) else { return }
-        conversations[i].messages[j].content += delta
+        if let t = pendingTarget, t.convID != convID || t.msgID != msgID { flushPendingDelta() }
+        pendingTarget = (convID, msgID)
+        pendingDelta += delta
+        guard flushTask == nil else { return }
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            self?.flushTask = nil
+            self?.flushPendingDelta()
+        }
+    }
+
+    private func flushPendingDelta() {
+        guard let t = pendingTarget, !pendingDelta.isEmpty else { pendingDelta = ""; return }
+        let text = pendingDelta
+        pendingDelta = ""
+        guard let i = conversations.firstIndex(where: { $0.id == t.convID }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == t.msgID }) else { return }
+        conversations[i].messages[j].content += text
     }
     private func messageContent(convID: String, msgID: String) -> String {
         conversations.first { $0.id == convID }?.messages.first { $0.id == msgID }?.content ?? ""
