@@ -122,7 +122,7 @@ struct ContentView: View {
             .accessibilityLabel("历史对话")
 
             VStack(spacing: 0) {
-                Text("大模型后台").font(.banma(21, weight: .bold))
+                Text("大模型聚合").font(.banma(21, weight: .bold))
                 Text(store.selectedFamily.tagline).font(.banma(13)).foregroundStyle(.secondary)
                     .lineLimit(1)
             }
