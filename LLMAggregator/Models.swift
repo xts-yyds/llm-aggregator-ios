@@ -723,8 +723,9 @@ struct Artifact: Identifiable, Equatable {
     var createdAt: Double = 0
 
     var lineCount: Int {
-        guard let code else { return 0 }
-        return code.split(separator: "\n", omittingEmptySubsequences: false).count
+        // 按字节数换行，不切分出整份子串数组（长代码每次计数都分配）
+        guard let code, !code.isEmpty else { return 0 }
+        return code.utf8.lazy.filter { $0 == 10 }.count + 1
     }
     var charCount: Int { code?.count ?? 0 }
     /// 交付者标注：外号 + 模型（模型显示时 - 换 .，与气泡一致）

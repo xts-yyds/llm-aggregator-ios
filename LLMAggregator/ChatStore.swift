@@ -12,7 +12,7 @@ private final class ThinkingEffortBox {
 
 /// 流式 delta 缓冲（线程安全）：接口每来一个 token 只往这里追加，
 /// 不再逐 token 建一个 MainActor 任务往主线程塞——长输出时成千上万
-/// 个小任务排队本身就拖帧。界面每 80ms 从这里整批取走刷一次。
+/// 个小任务排队本身就拖帧。界面每约 16ms（配 120Hz 高刷）从这里整批取走刷一次。
 private final class StreamDeltaBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var text = ""
@@ -776,8 +776,10 @@ final class ChatStore: ObservableObject {
         return out
     }
 
-    // 流式 delta 先进线程安全缓冲、每 80ms 合并刷一次界面，
-    // 避免逐 token 全量重排掉帧，也不再逐 token 建主线程任务
+    // 流式 delta 先进线程安全缓冲、每约 16ms 合并刷一次界面
+    // （与 120Hz 高刷匹配，不用 80ms 压帧）：逐 token 不建主线程
+    // 任务，刷新只动当前气泡（Equatable/增量缓存见 ContentView），
+    // 高频合并也不会整表重绘。
     private nonisolated let deltaBuffer = StreamDeltaBuffer()
 
     private nonisolated func appendDelta(_ delta: String, convID: String, msgID: String) {
@@ -790,7 +792,7 @@ final class ChatStore: ObservableObject {
         }
         if result.schedule {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 80_000_000)
+                try? await Task.sleep(nanoseconds: 16_000_000)
                 self?.flushPendingDelta()
             }
         }

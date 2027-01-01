@@ -4,15 +4,12 @@ import WebKit
 import AVKit
 import ImageIO
 
-// MARK: - 原生界面规范（现代审美液态玻璃，真原生 SwiftUI，不套网页版）
-// NavigationStack + 系统工具栏、List/Form、系统语义色（自动深/浅色）、
-// Dynamic Type 字阶、SF Symbols、原生 Menu / swipeActions / contextMenu / searchable / sheet。
-// 液态玻璃观感靠足够实的半透明底色 + 家族色渐变氛围 + 顶部镜面高光 +
-// 渐变描边，不靠逐行逐卡的实时磨砂：regularMaterial 是逐面实时模糊，
-// 每条气泡/每张卡/每行列表都压一层会在滚动和流式输出时明显掉帧，
-// 所以玻璃面一律用实色层替代（底色本来就 >=0.86，磨砂几乎看不见、
-// 纯烧 GPU）。只保留单条导航栏的系统磨砂（产物页标题栏等），一处一层。
-// 文字看清是硬要求：玻璃面底色不透明度 >=0.82（气泡/卡片 >=0.90）。
+// MARK: - 原生界面规范（华丽液态玻璃，真原生 SwiftUI，不套网页版）
+// 主人定版：不许靠降级渲染换帧率——material 磨砂、镜面高光、柔和阴影、
+// 家族色氛围渐变都保留，玻璃面不透明度足够、文字高对比，不透明过头。
+// 掉帧只从代码层治：视图拆分 + Equatable 稳定 identity、流式只刷新当前
+// 气泡、解析/行数/标题增量缓存、WKWebView 延迟创建 + 复用池 + 离屏释放、
+// 图片降采样缓存、计时器只刷耗时标签、落盘后台队列（见各处注释）。
 
 extension Font {
     /// 班马楷体按系统字阶走 Dynamic Type，而不是写死 pt
@@ -82,20 +79,20 @@ struct MessageFamilyAvatar: View {
 // MARK: - 液态玻璃弹窗（sheet 背景 + 自定义对话框，替代旧式系统弹窗）
 // 只用静态材质 + 渐变高光，不加无限动画/大半径模糊，避免重蹈掉帧。
 
-/// 液态玻璃实色层（深浅色自适应）：磨砂之上再压一层够实的底，
-/// 保证玻璃面上的文字对比度——浅色近白、深色近黑灰，都不透字。
+/// 液态玻璃底色（深浅色自适应）：regularMaterial 磨砂打底，之上压一层
+/// 够实的底色——磨砂质感看得见，文字对比度也稳，浅色近白、深色近黑灰。
 enum LiquidGlass {
-    /// 承载文字的玻璃底（栏/弹窗/胶囊）：不透明度 0.86~0.90
+    /// 承载文字的玻璃底（栏/弹窗/胶囊）：压在磨砂上 0.78~0.84
     static let solid = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.10, green: 0.10, blue: 0.13, alpha: 0.90)
-            : UIColor(white: 1, alpha: 0.86)
+            ? UIColor(red: 0.10, green: 0.10, blue: 0.13, alpha: 0.84)
+            : UIColor(white: 1, alpha: 0.78)
     })
-    /// 气泡/列表卡片底：更实（0.94~0.96），正文长时间阅读不累
+    /// 气泡/列表卡片底：更实（0.86~0.90），正文长时间阅读不累
     static let solidStrong = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.13, green: 0.13, blue: 0.16, alpha: 0.96)
-            : UIColor(white: 1, alpha: 0.94)
+            ? UIColor(red: 0.13, green: 0.13, blue: 0.16, alpha: 0.90)
+            : UIColor(white: 1, alpha: 0.86)
     })
     /// 次级实色（输入框内芯/未选中胶囊）
     static let solidMuted = Color(UIColor { traits in
@@ -111,9 +108,9 @@ enum LiquidGlass {
     })
 }
 
-/// 液态玻璃面：实色层 + 家族色氛围渐变 + 镜面高光（不用实时磨砂，
-/// 见文件头掉帧说明）。family 为 nil 时是中性玻璃。只作背景层，
-/// 文字永远压在实色层之上。
+/// 液态玻璃面：regularMaterial 磨砂 + 够实的底色 + 家族色氛围渐变 +
+/// 顶部镜面高光。family 为 nil 时是中性玻璃。只作背景层，
+/// 文字永远压在够实的底色之上，高对比看得清。
 struct LiquidGlassSurface: View {
     var family: AIFamily? = nil
     var cornerRadius: CGFloat = 20
@@ -121,16 +118,19 @@ struct LiquidGlassSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         ZStack {
+            shape.fill(.regularMaterial)
             shape.fill(strong ? LiquidGlass.solidStrong : LiquidGlass.solid)
             if let family {
                 shape.fill(LinearGradient(
-                    colors: [family.primary.opacity(0.14),
-                             family.secondary.opacity(0.06),
+                    colors: [family.primary.opacity(0.20),
+                             family.secondary.opacity(0.09),
                              Color.clear],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             shape.fill(LinearGradient(
-                colors: [Color.white.opacity(0.22), Color.clear],
+                colors: [Color.white.opacity(0.34),
+                         Color.white.opacity(0.08),
+                         Color.clear],
                 startPoint: .top, endPoint: .center))
         }
     }
@@ -149,13 +149,14 @@ private struct LiquidGlassModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.55),
-                                     (family?.readableTint ?? LiquidGlass.edge).opacity(0.45),
+                            colors: [Color.white.opacity(0.70),
+                                     (family?.readableTint ?? LiquidGlass.edge).opacity(0.50),
                                      LiquidGlass.edge],
                             startPoint: .topLeading, endPoint: .bottomTrailing),
                         lineWidth: 0.9)
             }
-            .shadow(color: .black.opacity(0.10), radius: 6, y: 3)
+            .shadow(color: (family?.primary ?? Color.black).opacity(0.16),
+                    radius: 10, y: 4)
     }
 }
 
@@ -168,41 +169,51 @@ extension View {
     }
 }
 
-/// 主界面氛围底：系统底色 + 当前家族色低饱和渐变光晕（静态，不动画不掉帧）。
-/// 只作背景氛围，气泡本身是实色，不影响文字可读性；切换 AI 氛围色随之变。
+/// 主界面氛围底：系统底色 + 家族色极光渐变 + 两团静态光晕（径向渐变，
+/// 无无限动画、无大半径 blur 滤镜；图层静态合成，滚动时不逐帧重绘）。
+/// 只作背景氛围，气泡本身够实，不影响文字可读性；切换 AI 氛围色随之变。
 struct AmbientBackground: View {
     let family: AIFamily
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        // 只留一层全屏静态渐变：三层全屏渐变再带切换动画，每帧都要
-        // 重绘整屏，是滚动掉帧的底盘。切换 AI 氛围色直接换、不动画。
         ZStack {
             Color(.systemBackground)
             LinearGradient(
-                colors: [family.primary.opacity(colorScheme == .dark ? 0.20 : 0.12),
-                         family.secondary.opacity(colorScheme == .dark ? 0.10 : 0.05),
+                colors: [family.primary.opacity(colorScheme == .dark ? 0.30 : 0.18),
+                         family.secondary.opacity(colorScheme == .dark ? 0.14 : 0.08),
                          Color.clear],
                 startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(
+                colors: [family.primary.opacity(colorScheme == .dark ? 0.34 : 0.22),
+                         Color.clear],
+                center: .topLeading, startRadius: 0, endRadius: 420)
+            RadialGradient(
+                colors: [family.secondary.opacity(colorScheme == .dark ? 0.26 : 0.16),
+                         Color.clear],
+                center: .bottomTrailing, startRadius: 0, endRadius: 460)
         }
         .ignoresSafeArea()
     }
 }
 
-/// sheet 液态玻璃背景：实色层 + 家族色渐变 + 镜面高光（不用整屏实时
-/// 磨砂，sheet 内列表滚动时整屏模糊是最贵的掉帧源之一）。
-/// 实色层保证 sheet 内列表文字在任何下层内容上都看得清，不再是超薄透字。
+/// sheet 液态玻璃背景：regularMaterial 磨砂 + 够实的底色 + 家族色极光
+/// 渐变 + 镜面高光。底色保证 sheet 内文字在任何下层内容上都看得清。
 struct LiquidGlassSheetBackground: View {
     let family: AIFamily
     var body: some View {
         ZStack {
+            Rectangle().fill(.regularMaterial)
             Rectangle().fill(LiquidGlass.solid)
             LinearGradient(
-                colors: [family.primary.opacity(0.14),
-                         family.secondary.opacity(0.06),
+                colors: [family.primary.opacity(0.22),
+                         family.secondary.opacity(0.10),
                          Color.clear],
                 startPoint: .topLeading, endPoint: .bottomTrailing)
+            RadialGradient(
+                colors: [family.primary.opacity(0.20), Color.clear],
+                center: .topLeading, startRadius: 0, endRadius: 380)
             LinearGradient(
-                colors: [Color.white.opacity(0.20), Color.clear],
+                colors: [Color.white.opacity(0.26), Color.clear],
                 startPoint: .top, endPoint: .center)
         }
         .ignoresSafeArea()
@@ -235,8 +246,9 @@ extension View {
     func liquidGlassRow() -> some View {
         listRowBackground(
             ZStack {
+                Rectangle().fill(.regularMaterial)
                 LiquidGlass.solidStrong
-                LinearGradient(colors: [Color.white.opacity(0.14), Color.clear],
+                LinearGradient(colors: [Color.white.opacity(0.22), Color.clear],
                                startPoint: .top, endPoint: .center)
             })
     }
@@ -516,13 +528,10 @@ private struct ScrollViewportKey: PreferenceKey {
 
 struct ContentView: View {
     @EnvironmentObject private var store: ChatStore
-    @State private var draft = ""
     @State private var showHistory = false
     @State private var showSettings = false
     /// 长按某家 AI 直接弹出的那家 API 设置 sheet（一步到位，不经设置页）
     @State private var providerEditFamily: AIFamily? = nil
-    /// 长按刚触发时吞掉紧随其后的点按，避免长按完又切一次家
-    @State private var suppressFamilyTapUntil = Date.distantPast
     @State private var showModels = false
     @State private var showArtifacts = false
     /// 顶栏产物按钮角标数（后台收集后更新，不在流式渲染里解析历史）
@@ -538,6 +547,9 @@ struct ContentView: View {
     /// 底部哨兵当前是否在可视区附近（滑回底部的判据）
     @State private var bottomVisible = true
     @State private var scrollViewportHeight: CGFloat = 0
+    /// 接手分隔表缓存：只在消息条数/对话变化时重算，流式每批刷新
+    /// 不再把整段对话的身份判定跑一遍
+    @State private var handoverCache: [String: AIFamily] = [:]
 
     var body: some View {
         NavigationStack {
@@ -545,12 +557,30 @@ struct ContentView: View {
                 AmbientBackground(family: store.selectedFamily)
                 VStack(spacing: 0) {
                     if store.mode == .multi {
-                        familyStrip
+                        FamilyStripView(
+                            selectedFamily: store.selectedFamily,
+                            configuredFamilies: Set(AIFamily.allCases.filter {
+                                store.providers[$0]?.isConfigured == true
+                            }),
+                            onSelect: { store.selectFamily($0) },
+                            onLongPress: { family in
+                                store.selectFamily(family)
+                                providerEditFamily = family
+                            })
+                        .equatable()
                     }
                     messageList
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ComposerView(family: store.selectedFamily,
+                             isSending: store.isSending,
+                             toast: toast,
+                             focus: $composerFocused,
+                             onSend: { store.send($0) },
+                             onStop: { store.stopGenerating() })
+                    .equatable()
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .toolbarBackground(.regularMaterial, for: .navigationBar)
@@ -662,92 +692,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 八家切换（原生横向滚动头像条，44pt 触控区）
-
-    private var familyStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(AIFamily.allCases) { family in
-                    familyChip(family)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .background {
-            Rectangle().fill(LiquidGlass.solid)
-            LinearGradient(colors: [store.selectedFamily.primary.opacity(0.10),
-                                    Color.clear],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
-        }
-    }
-
-    private func familyChip(_ family: AIFamily) -> some View {
-        let selected = family == store.selectedFamily
-        let configured = store.providers[family]?.isConfigured == true
-        return Button {
-            // 长按刚打开设置 sheet 时，松手的那一下点按不许再切家
-            guard Date() >= suppressFamilyTapUntil else { return }
-            store.selectFamily(family)
-        } label: {
-            VStack(spacing: 4) {
-                ZStack(alignment: .bottomTrailing) {
-                    FamilyAvatar(family: family, size: 40)
-                        .overlay {
-                            Circle().strokeBorder(
-                                selected ? family.readableTint : Color.clear, lineWidth: 2)
-                        }
-                    if configured {
-                        Circle().fill(.green)
-                            .frame(width: 10, height: 10)
-                            .overlay(Circle().strokeBorder(LiquidGlass.solidStrong, lineWidth: 2))
-                    }
-                }
-                Text(family.nickname)
-                    .font(.app(.caption, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? family.readableTint : .secondary)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
-            .frame(minWidth: 60, minHeight: 44)
-            .background {
-                if selected {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(family.primary.opacity(0.16))
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(LinearGradient(
-                            colors: [Color.white.opacity(0.24), Color.clear],
-                            startPoint: .top, endPoint: .center))
-                }
-            }
-            .overlay {
-                if selected {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(family.readableTint.opacity(0.55), lineWidth: 1)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // 长按直接弹这家的 API 设置 sheet，一步到位（不再弹菜单/设置页）
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                suppressFamilyTapUntil = Date().addingTimeInterval(0.8)
-                store.selectFamily(family)
-                providerEditFamily = family
-            })
-        .accessibilityLabel("\(family.nickname) \(family.originalName)")
-        .accessibilityAction(named: "设置\(family.nickname)的 API") {
-            store.selectFamily(family)
-            providerEditFamily = family
-        }
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
-    }
-
     // MARK: 消息列表
 
     private var messages: [ChatMessage] {
@@ -764,7 +708,7 @@ struct ContentView: View {
                         ForEach(messages) { message in
                             // 接手分隔只在「上一句助手」与「这一句助手」不是同一家时
                             // 出现一次；上下一致不提示，同一家连说多句也不重复提示。
-                            if let handover = handoverByMessageID[message.id] {
+                            if let handover = handoverCache[message.id] {
                                 handoverDivider(handover, pending: false)
                             }
                             // 每条回复只认消息自己的固定身份，不传对话/当前选中兜底。
@@ -885,15 +829,24 @@ struct ContentView: View {
             }
             .onAppear {
                 followBottom = true
+                handoverCache = computeHandoverByMessageID()
                 scrollToBottom(proxy, animated: false)
             }
+            .onChange(of: handoverIdentityKey) { _, _ in
+                handoverCache = computeHandoverByMessageID()
+            }
         }
+    }
+
+    /// 接手表失效键：换对话/消息增减/同步合并（指纹变）才重算
+    private var handoverIdentityKey: String {
+        "\(store.selectedConversationID ?? "")|\(messages.count)|\(messages.last?.id ?? "")|\(store.artifactsFingerprint)"
     }
 
     /// 需要在前面提示一次接手的消息：上一句助手与这一句助手不是同一家时，
     /// 记下这一句的 AI。上下一致、同一家连说多句都不在表里，不提示。
     /// 每条消息的身份冻结在消息本身，不看当前选中的 AI。
-    private var handoverByMessageID: [String: AIFamily] {
+    private func computeHandoverByMessageID() -> [String: AIFamily] {
         var result: [String: AIFamily] = [:]
         var previousFamily: AIFamily? = nil
         for message in messages where message.role == .assistant {
@@ -988,105 +941,6 @@ struct ContentView: View {
         }
     }
 
-    // MARK: 输入栏（系统材质底栏 + 圆角输入框）
-
-    private var composer: some View {
-        VStack(spacing: 8) {
-            if !toast.isEmpty {
-                LiquidGlassToast(text: toast, family: store.selectedFamily)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("发消息给\(store.selectedFamily.nickname)…", text: $draft, axis: .vertical)
-                    .font(.app(.body))
-                    .lineLimit(1...6)
-                    .focused($composerFocused)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(LiquidGlass.solidMuted,
-                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 20, style: .continuous)
-                            .strokeBorder(
-                                composerFocused
-                                    ? store.selectedFamily.readableTint.opacity(0.65)
-                                    : LiquidGlass.edge,
-                                lineWidth: composerFocused ? 1.2 : 0.7)
-                    }
-                    .submitLabel(.send)
-                    .onSubmit(sendDraft)
-                if store.isSending {
-                    Button {
-                        store.stopGenerating()
-                    } label: {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(store.selectedFamily.onTint)
-                            .frame(width: 40, height: 40)
-                            .background {
-                                Circle().fill(LinearGradient(
-                                    colors: [store.selectedFamily.primary,
-                                             store.selectedFamily.secondary],
-                                    startPoint: .topLeading, endPoint: .bottomTrailing))
-                                Circle().fill(LinearGradient(
-                                    colors: [Color.white.opacity(0.28), Color.clear],
-                                    startPoint: .top, endPoint: .center))
-                            }
-                            .overlay { Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8) }
-                            .shadow(color: store.selectedFamily.primary.opacity(0.30),
-                                    radius: 5, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("停止生成")
-                } else {
-                    Button(action: sendDraft) {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundStyle(canSend ? store.selectedFamily.onTint : Color.secondary)
-                            .frame(width: 40, height: 40)
-                            .background {
-                                if canSend {
-                                    Circle().fill(LinearGradient(
-                                        colors: [store.selectedFamily.primary,
-                                                 store.selectedFamily.secondary],
-                                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                                    Circle().fill(LinearGradient(
-                                        colors: [Color.white.opacity(0.28), Color.clear],
-                                        startPoint: .top, endPoint: .center))
-                                } else {
-                                    Circle().fill(LiquidGlass.solidMuted)
-                                }
-                            }
-                            .overlay { Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8) }
-                            .shadow(color: canSend
-                                    ? store.selectedFamily.primary.opacity(0.30) : .clear,
-                                    radius: 5, y: 2)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canSend)
-                    .accessibilityLabel("发送")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .liquidGlass(family: store.selectedFamily, cornerRadius: 28)
-        }
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
-        .animation(.easeInOut(duration: 0.2), value: toast)
-    }
-
-    private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private func sendDraft() {
-        guard canSend else { return }
-        let text = draft
-        draft = ""
-        store.send(text)
-    }
-
     /// 提示悬浮气泡，2 秒自动消失
     private func showToast(_ text: String) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1101,11 +955,235 @@ struct ContentView: View {
     }
 }
 
+/// 八家切换头像条（独立 Equatable 子视图，不观察整个 ChatStore）：
+/// 流式刷新时选中家/已配置集合没变就整条跳过重绘，不拖当前气泡帧率。
+struct FamilyStripView: View, Equatable {
+    static func == (a: FamilyStripView, b: FamilyStripView) -> Bool {
+        a.selectedFamily == b.selectedFamily
+            && a.configuredFamilies == b.configuredFamilies
+    }
+    let selectedFamily: AIFamily
+    let configuredFamilies: Set<AIFamily>
+    let onSelect: (AIFamily) -> Void
+    let onLongPress: (AIFamily) -> Void
+    /// 长按刚触发时吞掉紧随其后的点按，避免长按完又切一次家
+    @State private var suppressTapUntil = Date.distantPast
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(AIFamily.allCases) { family in
+                    familyChip(family)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background {
+            Rectangle().fill(.regularMaterial)
+            Rectangle().fill(LiquidGlass.solid)
+            LinearGradient(colors: [selectedFamily.primary.opacity(0.16),
+                                    Color.clear],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(colors: [Color.white.opacity(0.22), Color.clear],
+                           startPoint: .top, endPoint: .center)
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
+        }
+    }
+
+    private func familyChip(_ family: AIFamily) -> some View {
+        let selected = family == selectedFamily
+        let configured = configuredFamilies.contains(family)
+        return Button {
+            // 长按刚打开设置 sheet 时，松手的那一下点按不许再切家
+            guard Date() >= suppressTapUntil else { return }
+            onSelect(family)
+        } label: {
+            VStack(spacing: 4) {
+                ZStack(alignment: .bottomTrailing) {
+                    FamilyAvatar(family: family, size: 40)
+                        .overlay {
+                            Circle().strokeBorder(
+                                selected ? family.readableTint : Color.clear, lineWidth: 2)
+                        }
+                    if configured {
+                        Circle().fill(.green)
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().strokeBorder(LiquidGlass.solidStrong, lineWidth: 2))
+                    }
+                }
+                Text(family.nickname)
+                    .font(.app(.caption, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? family.readableTint : .secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .frame(minWidth: 60, minHeight: 44)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(family.primary.opacity(0.16))
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: [Color.white.opacity(0.24), Color.clear],
+                            startPoint: .top, endPoint: .center))
+                }
+            }
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(family.readableTint.opacity(0.55), lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // 长按直接弹这家的 API 设置 sheet，一步到位（不再弹菜单/设置页）
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                suppressTapUntil = Date().addingTimeInterval(0.8)
+                onLongPress(family)
+            })
+        .accessibilityLabel("\(family.nickname) \(family.originalName)")
+        .accessibilityAction(named: "设置\(family.nickname)的 API") {
+            onLongPress(family)
+        }
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// 输入栏（独立 Equatable 子视图，不观察整个 ChatStore）：
+/// 草稿/焦点状态收在自己身上，流式刷新时家族/生成状态/提示没变
+/// 就整栏跳过重绘。液态玻璃胶囊 + 家族色渐变发送钮。
+struct ComposerView: View, Equatable {
+    static func == (a: ComposerView, b: ComposerView) -> Bool {
+        a.family == b.family && a.isSending == b.isSending && a.toast == b.toast
+    }
+    let family: AIFamily
+    let isSending: Bool
+    let toast: String
+    var focus: FocusState<Bool>.Binding
+    let onSend: (String) -> Void
+    let onStop: () -> Void
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(spacing: 8) {
+            if !toast.isEmpty {
+                LiquidGlassToast(text: toast, family: family)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("发消息给\(family.nickname)…", text: $draft, axis: .vertical)
+                    .font(.app(.body))
+                    .lineLimit(1...6)
+                    .focused(focus)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(LiquidGlass.solidMuted,
+                                in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(
+                                focus.wrappedValue
+                                    ? family.readableTint.opacity(0.65)
+                                    : LiquidGlass.edge,
+                                lineWidth: focus.wrappedValue ? 1.2 : 0.7)
+                    }
+                    .submitLabel(.send)
+                    .onSubmit(sendDraft)
+                if isSending {
+                    Button {
+                        onStop()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(family.onTint)
+                            .frame(width: 40, height: 40)
+                            .background {
+                                Circle().fill(LinearGradient(
+                                    colors: [family.primary,
+                                             family.secondary],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                                Circle().fill(LinearGradient(
+                                    colors: [Color.white.opacity(0.28), Color.clear],
+                                    startPoint: .top, endPoint: .center))
+                            }
+                            .overlay { Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8) }
+                            .shadow(color: family.primary.opacity(0.30),
+                                    radius: 5, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("停止生成")
+                } else {
+                    Button(action: sendDraft) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundStyle(canSend ? family.onTint : Color.secondary)
+                            .frame(width: 40, height: 40)
+                            .background {
+                                if canSend {
+                                    Circle().fill(LinearGradient(
+                                        colors: [family.primary,
+                                                 family.secondary],
+                                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                                    Circle().fill(LinearGradient(
+                                        colors: [Color.white.opacity(0.28), Color.clear],
+                                        startPoint: .top, endPoint: .center))
+                                } else {
+                                    Circle().fill(LiquidGlass.solidMuted)
+                                }
+                            }
+                            .overlay { Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8) }
+                            .shadow(color: canSend
+                                    ? family.primary.opacity(0.30) : .clear,
+                                    radius: 5, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .accessibilityLabel("发送")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .liquidGlass(family: family, cornerRadius: 28)
+        }
+        .padding(.horizontal, 10)
+        .padding(.bottom, 8)
+        .animation(.easeInOut(duration: 0.2), value: toast)
+    }
+
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func sendDraft() {
+        guard canSend else { return }
+        let text = draft
+        draft = ""
+        onSend(text)
+    }
+}
+
 // MARK: - 消息行（每条消息按它当时 AI 的身份显示；收发都有完整气泡边框）
 
 struct MessageRow: View, Equatable {
+    /// 只比身份与变化信号，不逐字比对整份正文：以前 synthesized ==
+    /// 每批流式刷新都把每条历史消息的长代码全文比一遍，历史越长越卡。
+    /// 正文变化必伴随长度变化（流式追加/续写/错误替换），其余字段逐个比。
     static func == (a: MessageRow, b: MessageRow) -> Bool {
-        a.message == b.message
+        a.message.id == b.message.id
+            && a.message.content.count == b.message.content.count
+            && a.message.role == b.message.role
+            && a.message.family == b.message.family
+            && a.message.model == b.message.model
+            && a.message.partial == b.message.partial
+            && a.message.durationSeconds == b.message.durationSeconds
+            && a.message.thinkingEffort == b.message.thinkingEffort
+            && a.message.thinkingEffortRecorded == b.message.thinkingEffortRecorded
             && a.generationStartedAt == b.generationStartedAt
             && a.codeAutoFollow == b.codeAutoFollow
     }
@@ -1182,6 +1260,7 @@ struct MessageRow: View, Equatable {
                                 .padding(.vertical, 4)
                         } else {
                             RichContentView(text: message.content, family: family,
+                                            messageID: message.id,
                                             codeAutoFollow: generationStartedAt != nil && codeAutoFollow)
                         }
                     }
@@ -1255,18 +1334,22 @@ struct MessageRow: View, Equatable {
         }
     }
 
-    /// 助手气泡：液态玻璃实色底（0.94~0.96 不透明，正文对比度优先；
-    /// 静态渐变不用大面积材质，流式滚动不掉帧），完整四角大圆角
+    /// 助手气泡：液态玻璃——regularMaterial 磨砂 + 够实底色 + 家族色
+    /// 氛围渐变 + 镜面高光，完整四角大圆角，正文高对比。
+    /// 帧率靠 MessageRow Equatable 只重绘当前气泡，不靠去掉磨砂。
     private var assistantBubble: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(LiquidGlass.solidStrong)
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [primary.opacity(0.13),
-                             secondary.opacity(0.05),
-                             Color.clear],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return ZStack {
+            shape.fill(.regularMaterial)
+            shape.fill(LiquidGlass.solidStrong)
+            shape.fill(LinearGradient(
+                colors: [primary.opacity(0.16),
+                         secondary.opacity(0.07),
+                         Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+            shape.fill(LinearGradient(
+                colors: [Color.white.opacity(0.26), Color.clear],
+                startPoint: .top, endPoint: .center))
         }
     }
 }
@@ -1274,16 +1357,58 @@ struct MessageRow: View, Equatable {
 // MARK: - 富内容：正文 / 代码块 / 媒体（分段解析在 Models.parseRichSegments，
 // 未闭合围栏、续写重启围栏、裸 HTML 都修复成代码交付，旧历史也能看）
 
+/// 富内容分段增量缓存（按消息 id）：流式追加时若新增尾巴不含围栏/
+/// HTML 结束标记，直接把尾巴接到最后一段，不整份重解析、不整份
+/// 拼接字符串；含标记才走完整状态机。历史消息滑回来也直接命中。
+final class RichSegmentCache {
+    static let shared = RichSegmentCache()
+    private let lock = NSLock()
+    private var entries: [String: (text: String, segments: [RichSegment])] = [:]
+
+    func segments(messageID: String, text: String) -> [RichSegment] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = entries[messageID] {
+            if entry.text == text { return entry.segments }
+            if text.hasPrefix(entry.text), !entry.segments.isEmpty {
+                let delta = String(text.dropFirst(entry.text.count))
+                let needsReparse = delta.contains("```") || delta.contains("~~~")
+                    || delta.range(of: "</html>", options: .caseInsensitive) != nil
+                    || delta.range(of: "<html", options: .caseInsensitive) != nil
+                    || delta.range(of: "<!doctype", options: .caseInsensitive) != nil
+                if !needsReparse {
+                    var segments = entry.segments
+                    switch segments[segments.count - 1] {
+                    case .text(let value):
+                        segments[segments.count - 1] = .text(value + delta)
+                    case .code(let lang, let code):
+                        segments[segments.count - 1] = .code(lang: lang, code: code + delta)
+                    }
+                    entries[messageID] = (text, segments)
+                    return segments
+                }
+            }
+        }
+        let parsed = parseRichSegments(text)
+        if entries.count > 80 { entries.removeAll(keepingCapacity: true) }
+        entries[messageID] = (text, parsed)
+        return parsed
+    }
+}
+
 struct RichContentView: View {
     let text: String
     let family: AIFamily?
+    var messageID: String = ""
     /// 这条正在生成且聊天列表在跟随底部时，代码区内部也跟随输出
     var codeAutoFollow: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // 用序号作 id：内容 hash 作 id 会在流式/合并时让代码卡反复重建甚至空白
-            ForEach(Array(parseRichSegments(text).enumerated()), id: \.offset) { _, segment in
+            ForEach(Array(RichSegmentCache.shared
+                .segments(messageID: messageID, text: text).enumerated()),
+                    id: \.offset) { _, segment in
                 switch segment {
                 case .text(let s): TextWithMedia(text: s)
                 case .code(let lang, let code):
@@ -1297,18 +1422,9 @@ struct RichContentView: View {
 
 struct TextWithMedia: View {
     let text: String
-
-    /// 正则只编译一次：流式每帧重编译正则扫全文是纯浪费
-    private static let urlRegex = try? NSRegularExpression(
-        pattern: "https?://[^\\s)\"'<>]+")
-
-    var urls: [URL] {
-        guard text.contains("http"), let regex = Self.urlRegex else { return [] }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.matches(in: text, range: range).compactMap {
-            Range($0.range, in: text).flatMap { URL(string: String(text[$0])) }
-        }
-    }
+    /// URL 增量提取盒：流式追加只扫新增尾巴（带 256 字重叠防链接
+    /// 被切在边界上），不每帧正则扫全文
+    @State private var urlBox = URLIncrementalBox()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1317,8 +1433,47 @@ struct TextWithMedia: View {
                 .lineSpacing(2)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(urls, id: \.absoluteString) { url in MediaRow(url: url) }
+            ForEach(urlBox.urls(in: text), id: \.absoluteString) { url in
+                MediaRow(url: url)
+            }
         }
+    }
+}
+
+final class URLIncrementalBox {
+    /// 正则只编译一次
+    private static let urlRegex = try? NSRegularExpression(
+        pattern: "https?://[^\\s)\"'<>]+")
+    private var cachedText = ""
+    private var cachedURLs: [URL] = []
+
+    func urls(in text: String) -> [URL] {
+        if text == cachedText { return cachedURLs }
+        guard text.contains("http"), let regex = Self.urlRegex else {
+            cachedText = text
+            cachedURLs = []
+            return []
+        }
+        func scan(_ value: String) -> [URL] {
+            let range = NSRange(value.startIndex..., in: value)
+            return regex.matches(in: value, range: range).compactMap {
+                Range($0.range, in: value).flatMap { URL(string: String(value[$0])) }
+            }
+        }
+        if !cachedText.isEmpty, text.hasPrefix(cachedText) {
+            let overlap = String(cachedText.suffix(256))
+            let delta = String(text.dropFirst(cachedText.count))
+            var merged = cachedURLs
+            for url in scan(overlap + delta)
+            where !merged.contains(where: { $0.absoluteString == url.absoluteString }) {
+                merged.append(url)
+            }
+            cachedURLs = merged
+        } else {
+            cachedURLs = scan(text)
+        }
+        cachedText = text
+        return cachedURLs
     }
 }
 
@@ -1327,7 +1482,12 @@ struct TextWithMedia: View {
 /// 缩略图通道解码（不先解全图），结果进 NSCache，滑回来不重解。
 final class RemoteImageCache: @unchecked Sendable {
     static let shared = RemoteImageCache()
-    private let cache = NSCache<NSString, UIImage>()
+    private let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 80
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
 
     func image(for url: URL, maxPixel: CGFloat) async -> UIImage? {
         let key = "\(url.absoluteString)|\(Int(maxPixel))" as NSString
@@ -1335,7 +1495,8 @@ final class RemoteImageCache: @unchecked Sendable {
         guard let (data, _) = try? await URLSession.shared.data(from: url),
               let image = Self.downsampled(data: data, maxPixel: maxPixel)
         else { return nil }
-        cache.setObject(image, forKey: key)
+        let cost = Int(image.size.width * image.size.height * 4)
+        cache.setObject(image, forKey: key, cost: cost)
         return image
     }
 
@@ -1369,7 +1530,7 @@ struct DownsampledRemoteImage: View {
                     .frame(height: placeholderHeight)
             }
         }
-        .task(id: url) {
+        .task(id: "\(url.absoluteString)|\(Int(maxPixel))") {
             image = await RemoteImageCache.shared.image(for: url, maxPixel: maxPixel)
         }
     }
@@ -1690,7 +1851,179 @@ struct ZoomableVideoView: View {
     }
 }
 
-// MARK: - 代码块（原生卡片：标题行 + 系统 Menu 操作 + 等宽滚动区）
+
+// MARK: - 交付标题栏（气泡交付 / 全部产物 / 全屏三处统一）
+// 交付名 + 交付类型一排显示得开就一排；显示不开自动两排——
+// 第一排交付名完整换行不截断，第二排类型/状态/操作胶囊美观排布。
+// 用 ViewThatFits 按实际可用宽度测量，不用 GeometryReader 逐帧布局。
+
+/// 交付类型/状态胶囊（家族色渐变 + 镜面高光 + 描边，白/黑字按亮度选）
+struct DeliveryCapsule: View {
+    let text: String
+    var systemImage: String? = nil
+    var family: AIFamily? = nil
+    var filled = true
+    var fixed = true
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+    var body: some View {
+        HStack(spacing: 5) {
+            if let systemImage {
+                Image(systemName: systemImage).font(.caption.weight(.bold))
+            }
+            Text(text)
+                .font(.app(.caption, weight: .bold))
+                .lineLimit(fixed ? 1 : nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(filled ? (family?.onTint ?? Color.white) : Color.primary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background {
+            if filled {
+                Capsule().fill(LinearGradient(
+                    colors: [primary, secondary],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                Capsule().fill(LinearGradient(
+                    colors: [Color.white.opacity(0.30), Color.clear],
+                    startPoint: .top, endPoint: .center))
+            } else {
+                Capsule().fill(.regularMaterial)
+                Capsule().fill(LiquidGlass.solid)
+            }
+        }
+        .overlay {
+            Capsule().strokeBorder(
+                filled ? Color.white.opacity(0.50) : LiquidGlass.edge,
+                lineWidth: 0.8)
+        }
+        .fixedSize(horizontal: fixed, vertical: false)
+    }
+}
+
+/// 交付标题栏：宽时一排（图标 + 名字 + 类型胶囊 + 操作），
+/// 窄时两排（第一排名字完整，第二排类型/状态胶囊 + 操作靠右）。
+struct DeliveryHeader<Actions: View>: View {
+    let title: String
+    let typeText: String
+    var typeIcon: String = "globe"
+    var metaText: String? = nil
+    var family: AIFamily? = nil
+    var titleFont: Font = .app(.subheadline, weight: .semibold)
+    @ViewBuilder let actions: () -> Actions
+
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+    private var readable: Color { family?.readableTint ?? Color(.systemGray) }
+
+    private var iconBadge: some View {
+        Image(systemName: typeIcon)
+            .font(.footnote.weight(.bold))
+            .foregroundStyle(family?.onTint ?? Color.white)
+            .frame(width: 30, height: 30)
+            .background {
+                Circle().fill(LinearGradient(
+                    colors: [primary, secondary],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                Circle().fill(LinearGradient(
+                    colors: [Color.white.opacity(0.32), Color.clear],
+                    startPoint: .top, endPoint: .center))
+            }
+            .overlay { Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8) }
+            .shadow(color: primary.opacity(0.35), radius: 5, y: 2)
+    }
+
+    private var titleText: some View {
+        Text(title)
+            .font(titleFont)
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .multilineTextAlignment(.leading)
+    }
+
+    private var capsules: some View {
+        HStack(spacing: 6) {
+            DeliveryCapsule(text: typeText, systemImage: typeIcon, family: family)
+            if let metaText, !metaText.isEmpty {
+                DeliveryCapsule(text: metaText, family: family, filled: false)
+            }
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            // 一排：名字完整 + 类型胶囊 + 操作，全部放得下才用这排
+            HStack(spacing: 8) {
+                iconBadge
+                titleText.layoutPriority(1)
+                capsules
+                actions()
+            }
+            // 两排：第一排名字完整不截断，第二排胶囊 + 操作
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    iconBadge
+                    titleText.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack(spacing: 6) {
+                    capsules
+                    Spacer(minLength: 0)
+                    actions()
+                }
+            }
+        }
+    }
+}
+
+/// 交付操作胶囊按钮（全屏 / 源码 / 预览 / 复制 / 关闭等，三处统一）
+struct DeliveryActionButton: View {
+    let title: String
+    var systemImage: String? = nil
+    var family: AIFamily? = nil
+    var prominent = false
+    let action: () -> Void
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+    private var readable: Color { family?.readableTint ?? Color(.systemGray) }
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let systemImage {
+                    Image(systemName: systemImage).font(.caption.weight(.bold))
+                }
+                Text(title).font(.app(.caption, weight: .bold)).lineLimit(1)
+            }
+            .foregroundStyle(prominent ? (family?.onTint ?? Color.white) : readable)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background {
+                if prominent {
+                    Capsule().fill(LinearGradient(
+                        colors: [primary, secondary],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Capsule().fill(LinearGradient(
+                        colors: [Color.white.opacity(0.30), Color.clear],
+                        startPoint: .top, endPoint: .center))
+                } else {
+                    Capsule().fill(.regularMaterial)
+                    Capsule().fill(LiquidGlass.solid)
+                }
+            }
+            .overlay {
+                Capsule().strokeBorder(
+                    prominent ? Color.white.opacity(0.55) : readable.opacity(0.40),
+                    lineWidth: 0.8)
+            }
+            .shadow(color: prominent ? primary.opacity(0.32) : Color.black.opacity(0.08),
+                    radius: 5, y: 2)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+// MARK: - 代码块（原生卡片：交付标题栏 + HTML 内嵌预览/源码 + 等宽滚动区）
 
 struct CodeBlockView: View {
     let lang: String
@@ -1701,67 +2034,62 @@ struct CodeBlockView: View {
     private var primary: Color { family?.readableTint ?? Color(.systemGray) }
     @State private var showFullCode = false
     @State private var showPreview = false
+    @State private var showSource = false
     @State private var copied = false
+    /// 标题/行数/HTML 判断增量缓存：流式每帧只算新增的一截，
+    /// 不再每帧扫全文数行、扫头部正则（长交付越写越卡的来源之一）
+    @State private var metrics = CodeMetricsCache()
 
-    private var isHTML: Bool {
-        // 只看语言和开头一小段：以前每次重绘把整份代码 lowercased 两遍
-        // 再全文搜索，长 HTML 流式输出时每帧都烧一遍全文
-        if ["html", "htm"].contains(lang.lowercased()) { return true }
-        let head = code.prefix(1024).lowercased()
-        return head.contains("<html") || head.contains("<!doctype html")
-    }
-    /// 行数按字节数换行，不切分出整份子串数组
-    private var lineCount: Int {
-        code.isEmpty ? 0 : code.utf8.lazy.filter { $0 == 10 }.count + 1
-    }
-    private var title: String { deliveryTitle(lang: lang, code: code) }
-
-    private func headerButton(_ systemImage: String, label: String,
-                              action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(primary)
-                .frame(width: 34, height: 34)
-                .background(LiquidGlass.solidMuted, in: Circle())
-                .overlay { Circle().strokeBorder(LiquidGlass.edge, lineWidth: 0.7) }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
+    private var isHTML: Bool { metrics.isHTML(lang: lang, code: code) }
+    /// HTML 已写完（有 </html>）才内嵌运行预览；生成中先看代码，
+    /// 避免未写完的页面被反复重载闪烁、也避免烧帧率
+    private var isCompleteHTML: Bool { isHTML && metrics.isCompleteHTML(code: code) }
+    private var lineCount: Int { metrics.lineCount(code: code) }
+    private var title: String { metrics.title(lang: lang, code: code) }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: isHTML ? "globe" : "chevron.left.forwardslash.chevron.right")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(primary)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.app(.footnote, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("\(lang.isEmpty ? "text" : lang) · \(lineCount) 行")
-                        .font(.app(.caption))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
-                // 操作按钮常显在代码顶栏，不藏进菜单：代码区万一没渲染出来也能点开看
-                if isHTML {
-                    headerButton("play.fill", label: "全屏查看可视化界面") { showPreview = true }
-                }
-                headerButton("arrow.up.left.and.arrow.down.right", label: "全屏查看代码") {
-                    showFullCode = true
-                }
-                headerButton(copied ? "checkmark" : "doc.on.doc",
-                             label: copied ? "已复制" : "复制代码") {
-                    UIPasteboard.general.string = code
-                    copied = true
+            DeliveryHeader(
+                title: title,
+                typeText: isHTML ? "HTML 网页" : "代码",
+                typeIcon: isHTML ? "globe" : "chevron.left.forwardslash.chevron.right",
+                metaText: "\(lang.isEmpty ? "text" : lang) · \(lineCount) 行",
+                family: family) {
+                HStack(spacing: 6) {
+                    if isCompleteHTML {
+                        DeliveryActionButton(
+                            title: showSource ? "预览" : "源码",
+                            systemImage: showSource ? "play.fill"
+                                : "chevron.left.forwardslash.chevron.right",
+                            family: family) { showSource.toggle() }
+                        DeliveryActionButton(
+                            title: "全屏",
+                            systemImage: "arrow.up.left.and.arrow.down.right",
+                            family: family, prominent: true) { showPreview = true }
+                            .accessibilityLabel("全屏查看可视化界面")
+                    } else if isHTML {
+                        DeliveryActionButton(
+                            title: "全屏",
+                            systemImage: "arrow.up.left.and.arrow.down.right",
+                            family: family, prominent: true) { showPreview = true }
+                            .accessibilityLabel("全屏查看可视化界面")
+                    }
+                    DeliveryActionButton(
+                        title: "代码",
+                        systemImage: "chevron.left.forwardslash.chevron.right",
+                        family: family) { showFullCode = true }
+                        .accessibilityLabel("全屏查看代码")
+                    DeliveryActionButton(
+                        title: copied ? "已复制" : "复制",
+                        systemImage: copied ? "checkmark" : "doc.on.doc",
+                        family: family) {
+                        UIPasteboard.general.string = code
+                        copied = true
+                    }
                 }
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 4)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
 
             Divider()
 
@@ -1771,6 +2099,12 @@ struct CodeBlockView: View {
                     .foregroundStyle(.secondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            } else if isCompleteHTML, !showSource {
+                // 气泡内 HTML 直接运行预览（延迟创建 + 复用池，见
+                // DeferredWebPreview）：宿主标题栏在预览上方独立一排，
+                // 预览区内部不叠加任何宿主元素，交付页顶部完整露出。
+                DeferredWebPreview(html: code, family: family, height: 340)
+                    .padding(10)
             } else {
                 // 用 UITextView 渲染代码：第一份 HTML 往往最长，
                 // SwiftUI Text + fixedSize 遇到超长行/大段代码会整块空白
@@ -1785,20 +2119,87 @@ struct CodeBlockView: View {
             }
         }
         .background {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LiquidGlass.solidMuted)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.regularMaterial)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LiquidGlass.solid)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color.white.opacity(0.24), Color.clear],
+                    startPoint: .top, endPoint: .center))
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(primary.opacity(0.35), lineWidth: 0.8)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(primary.opacity(0.38), lineWidth: 0.9)
         }
+        .shadow(color: primary.opacity(0.14), radius: 8, y: 3)
         .fullScreenCover(isPresented: $showFullCode) {
-            FullCodeView(title: title, code: code)
+            FullCodeView(title: title, code: code, family: family,
+                         typeText: isHTML ? "HTML 网页源码" : "代码")
         }
         .fullScreenCover(isPresented: $showPreview) {
-            HTMLPreviewView(title: title, html: code)
+            HTMLPreviewView(title: title, html: code, family: family)
         }
+    }
+}
+
+/// 代码卡指标增量缓存（引用盒，随卡片 identity 存活）：
+/// 行数只数新增尾巴的换行；标题/HTML 判断只在头部变化时重算。
+final class CodeMetricsCache {
+    private var countedText = ""
+    private var lines = 0
+    private var cachedTitle: String? = nil
+    private var titleHeadCount = -1
+    private var cachedIsHTML: Bool? = nil
+    private var completeCheckedCount = -1
+    private var cachedComplete = false
+
+    func lineCount(code: String) -> Int {
+        if code == countedText { return lines }
+        if !countedText.isEmpty, code.hasPrefix(countedText) {
+            let delta = code.dropFirst(countedText.count)
+            lines += delta.utf8.lazy.filter { $0 == 10 }.count
+        } else {
+            lines = code.isEmpty ? 0
+                : code.utf8.lazy.filter { $0 == 10 }.count + 1
+        }
+        countedText = code
+        return lines
+    }
+
+    func title(lang: String, code: String) -> String {
+        // 标题只看头部 6000 字：头部够长后标题定死，不再每帧正则
+        if let cachedTitle, code.count >= 6000, titleHeadCount >= 6000 {
+            return cachedTitle
+        }
+        if let cachedTitle, titleHeadCount == code.count { return cachedTitle }
+        let value = deliveryTitle(lang: lang, code: code)
+        cachedTitle = value
+        titleHeadCount = code.count
+        return value
+    }
+
+    func isHTML(lang: String, code: String) -> Bool {
+        if let cachedIsHTML, cachedIsHTML { return true }
+        if ["html", "htm"].contains(lang.lowercased()) {
+            cachedIsHTML = true
+            return true
+        }
+        let head = code.prefix(1024).lowercased()
+        let value = head.contains("<html") || head.contains("<!doctype html")
+        cachedIsHTML = value
+        return value
+    }
+
+    func isCompleteHTML(code: String) -> Bool {
+        if cachedComplete { return true }
+        if completeCheckedCount == code.count { return cachedComplete }
+        completeCheckedCount = code.count
+        // </html> 在尾部：只扫最后一段，不全文搜索
+        cachedComplete = code.suffix(4096)
+            .range(of: "</html>", options: .caseInsensitive) != nil
+        return cachedComplete
     }
 }
 
@@ -1889,29 +2290,66 @@ struct CodeTextView: UIViewRepresentable {
 struct FullCodeView: View {
     let title: String
     let code: String
+    var family: AIFamily? = nil
+    var typeText: String = "代码"
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
     var body: some View {
-        NavigationStack {
-            CodeTextView(code: code)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button(copied ? "已复制" : "全选复制") {
+        // 与 HTML 全屏同一套交付标题栏：标题栏独立一排（窄时两排），
+        // 代码在标题栏下面开始，宿主元素不叠加覆盖代码顶部。
+        VStack(spacing: 0) {
+            DeliveryHeader(
+                title: title, typeText: typeText,
+                typeIcon: "chevron.left.forwardslash.chevron.right",
+                family: family,
+                titleFont: .app(.headline, weight: .semibold)) {
+                HStack(spacing: 6) {
+                    DeliveryActionButton(
+                        title: copied ? "已复制" : "全选复制",
+                        systemImage: copied ? "checkmark" : "doc.on.doc",
+                        family: family, prominent: true) {
                         UIPasteboard.general.string = code
                         copied = true
                     }
+                    DeliveryActionButton(title: "关闭", systemImage: "xmark",
+                                         family: family) { dismiss() }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background { DeliveryTitleBarBackground(family: family) }
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
+            }
+            CodeTextView(code: code)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(Color(.systemBackground))
+    }
+}
+
+/// 交付标题栏下滑遮罩底：regularMaterial 磨砂 + 够实底色 + 家族色氛围
+/// + 镜面高光 + 柔和投影。内容从栏下滚过被挡住，标题字高对比可读，
+/// 不透明到看不清字、也不透到与内容重叠。
+struct DeliveryTitleBarBackground: View {
+    var family: AIFamily? = nil
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.regularMaterial)
+            Rectangle().fill(LiquidGlass.solid)
+            if let family {
+                LinearGradient(
+                    colors: [family.primary.opacity(0.18),
+                             family.secondary.opacity(0.07),
+                             Color.clear],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+            }
+            LinearGradient(
+                colors: [Color.white.opacity(0.28), Color.clear],
+                startPoint: .top, endPoint: .center)
+        }
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
     }
 }
 
@@ -1920,32 +2358,26 @@ struct HTMLPreviewView: View {
     var html: String = ""
     /// 网页链接产物全屏直接加载地址（与 html 二选一）
     var url: URL? = nil
+    var family: AIFamily? = nil
+    var typeText: String = "HTML 网页"
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        // 标题栏是独立一排、网页在它下面开始：以前网页铺到标题栏
-        // 底下，交付网页顶部（尤其自带 fixed 顶栏的）被标题遮住。
-        // 现在内容顶部留足空间，标题栏有实底磨砂、不与网页叠加。
+        // 标题栏独立一排（窄时自动两排）、网页在标题栏下面开始：
+        // 宿主标题栏/导航栏绝不叠加覆盖 WKWebView，交付页自带
+        // fixed 顶栏/HUD 完整露出。网页区只忽略底部安全区（贴底），
+        // 顶部不忽略——标题栏占的高度就是网页的起点。
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button("关闭") { dismiss() }
-                    .font(.app(.body, weight: .semibold))
-                Text(title)
-                    .font(.app(.headline, weight: .semibold))
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                // 右侧占位与「关闭」等宽，标题居中不偏
-                Text("关闭")
-                    .font(.app(.body, weight: .semibold))
-                    .hidden()
-                    .accessibilityHidden(true)
+            DeliveryHeader(
+                title: title, typeText: typeText, typeIcon: "globe",
+                family: family,
+                titleFont: .app(.headline, weight: .semibold)) {
+                DeliveryActionButton(title: "关闭", systemImage: "xmark",
+                                     family: family, prominent: true) { dismiss() }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background {
-                Rectangle().fill(.regularMaterial)
-                Rectangle().fill(LiquidGlass.solid)
-            }
+            .padding(.vertical, 12)
+            .background { DeliveryTitleBarBackground(family: family) }
             .overlay(alignment: .bottom) {
                 Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
             }
@@ -1957,37 +2389,210 @@ struct HTMLPreviewView: View {
     }
 }
 
+/// 卡片/气泡内嵌网页预览：延迟创建 + 离屏释放。
+/// 快速滑动时卡片一闪而过不创建 WKWebView（创建网页进程是最贵的
+/// 掉帧源之一）；停稳约 220ms 才创建，滑出屏幕立即释放回池子。
+/// 占位与预览同高，创建前后不跳版式。内嵌关网页自身滚动让列表能滑，
+/// 全屏打开恢复滚动 + 捏合放大；动画和点击不受影响。
+struct DeferredWebPreview: View {
+    var html: String = ""
+    var url: URL? = nil
+    var family: AIFamily? = nil
+    var height: CGFloat = 340
+    @State private var active = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.regularMaterial)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LiquidGlass.solid)
+            if let family {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [family.primary.opacity(0.20),
+                                 family.secondary.opacity(0.08),
+                                 Color.clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            if active {
+                WebView(html: html, url: url, scrollEnabled: false)
+                    .transition(.opacity)
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 34, weight: .semibold))
+                        .foregroundStyle(family?.readableTint ?? Color.secondary)
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+        .frame(height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+        }
+        .task {
+            // 停稳才创建：滑动中任务被取消，网页进程不白建
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { active = true }
+        }
+        .onDisappear { active = false }
+    }
+}
+
+/// WKWebView 复用池：网页进程创建昂贵，卡片/气泡预览反复建/毁是
+/// 滚动掉帧大头。释放回池（停加载、清内容、藏起来防旧页闪现），
+/// 下次预览直接复用；池子最多留 3 个，超了真释放。
+enum WebViewPool {
+    private static var idle: [WKWebView] = []
+
+    static func acquire() -> WKWebView {
+        if let view = idle.popLast() {
+            view.alpha = 0   // 新页加载完再淡入，不闪上一份交付
+            return view
+        }
+        return WebView.makeConfiguredWebView()
+    }
+
+    static func release(_ view: WKWebView) {
+        view.stopLoading()
+        view.navigationDelegate = nil
+        view.removeFromSuperview()
+        view.alpha = 0
+        view.loadHTMLString(
+            "<html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"></head><body></body></html>",
+            baseURL: nil)
+        if idle.count < 3 {
+            idle.append(view)
+        }
+    }
+}
+
 struct WebView: UIViewRepresentable {
     var html: String = ""
     /// 网页链接产物直接加载这个地址（与 html 二选一，url 优先）
     var url: URL? = nil
-    /// 产物页卡片内嵌预览关掉网页自身滚动，让产物列表能正常滑；
+    /// 产物页/气泡卡片内嵌预览关掉网页自身滚动，让列表能正常滑；
     /// 全屏打开时开启，捏合放大/页面滚动都恢复。动画和点击不受影响。
     var scrollEnabled: Bool = true
 
     final class Coordinator: NSObject, WKNavigationDelegate {
-        var loadedHTML = ""
-        var loadedURL: URL? = nil
+        weak var webView: WKWebView?
+        var scrollEnabled = true
+        private var pendingHTML: String? = nil
+        private var pendingURL: URL? = nil
+        private var loadedHTML: String? = nil
+        private var loadedURL: URL? = nil
+        private var boundsSize: CGSize = .zero
+        private var lastResizeSize: CGSize = .zero
+
+        /// 记录待加载内容；尺寸还没定（转场动画/刚进列表 bounds 为零
+        /// 或很小）时先不加载——交付页常在初始化时按 innerWidth/
+        /// innerHeight 一次性定画布/棋盘尺寸，在错误尺寸下加载就会
+        /// 只剩一个方块、顶部 HUD 被裁。等真实尺寸到了再加载。
+        func requestLoad(html: String, url: URL?) {
+            pendingHTML = html
+            pendingURL = url
+            tryLoad()
+        }
+
+        func boundsChanged(_ size: CGSize) {
+            boundsSize = size
+            if loadedHTML == nil, loadedURL == nil {
+                tryLoad()
+                return
+            }
+            // 尺寸大变（转场结束/旋转/卡片展开）：通知页面 resize，
+            // 让按窗口尺寸排版的画布/HUD 重新适配，不停留在旧尺寸
+            if abs(size.width - lastResizeSize.width) > 24
+                || abs(size.height - lastResizeSize.height) > 24 {
+                lastResizeSize = size
+                dispatchResize()
+            }
+        }
+
+        private func tryLoad() {
+            guard let webView,
+                  boundsSize.width > 40, boundsSize.height > 40 else { return }
+            if let pendingURL {
+                if loadedURL == pendingURL { return }
+                loadedURL = pendingURL
+                loadedHTML = nil
+                lastResizeSize = boundsSize
+                webView.load(URLRequest(url: pendingURL))
+                return
+            }
+            guard let pendingHTML, loadedHTML != pendingHTML else { return }
+            loadedHTML = pendingHTML
+            loadedURL = nil
+            lastResizeSize = boundsSize
+            webView.loadHTMLString(WebView.zoomableHTML(pendingHTML), baseURL: nil)
+        }
+
+        func dispatchResize() {
+            webView?.evaluateJavaScript(
+                "window.dispatchEvent(new Event('resize'));",
+                completionHandler: nil)
+        }
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             // 页面加载后 WKWebView 会按 viewport 重置缩放范围，再放开一次，
             // 保证双指捏合能放大/缩小（不影响页面动画和操作）
-            WebView.applyZoomScales(webView)
+            WebView.applyZoomScales(webView, scrollEnabled: scrollEnabled)
+            WebView.zeroInsets(webView)
+            dispatchResize()
+            if webView.alpha < 1 {
+                UIView.animate(withDuration: 0.25) { webView.alpha = 1 }
+            }
         }
     }
+
+    /// 容器视图：WKWebView 铺满容器，容器真实尺寸变化时回调协调器。
+    /// 宿主标题栏在容器之外（VStack 独立一排），容器内部没有任何
+    /// 宿主元素叠加，网页顶部不会被宿主遮挡。
+    final class ContainerView: UIView {
+        var onLayout: ((CGSize) -> Void)?
+        weak var webView: WKWebView?
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            webView?.frame = bounds
+            onLayout?(bounds.size)
+        }
+        override func safeAreaInsetsDidChange() {
+            super.safeAreaInsetsDidChange()
+            if let webView { WebView.zeroInsets(webView) }
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    static func applyZoomScales(_ view: WKWebView) {
+    static func applyZoomScales(_ view: WKWebView, scrollEnabled: Bool) {
         view.scrollView.minimumZoomScale = 0.5
         view.scrollView.maximumZoomScale = 5
         view.scrollView.bouncesZoom = true
-        view.scrollView.pinchGestureRecognizer?.isEnabled = true
+        view.scrollView.pinchGestureRecognizer?.isEnabled = scrollEnabled
+    }
+
+    /// 网页内部零内边距：顶部空间由外层标题栏留足，系统安全区不再
+    /// 叠加进网页（contentInsetAdjustmentBehavior=.never + inset 清零），
+    /// 交付页 fixed 顶栏贴着预览区顶部完整露出，不被双重内边距顶掉。
+    static func zeroInsets(_ view: WKWebView) {
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.scrollView.contentInset = .zero
+        view.scrollView.scrollIndicatorInsets = .zero
+        view.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
     }
 
     /// 交付 HTML 常带 maximum-scale=1 / user-scalable=no 锁缩放，
-    /// 加载前把 viewport 改写成允许缩放；没有 viewport 就补一个。
+    /// 加载前把 viewport 改写成允许缩放并带 viewport-fit=cover
+    /// （页面用 env(safe-area-inset-*) 时拿到真实值，fixed 底栏
+    /// 不被 Home 指示条挡）；没有 viewport 就补一个。
     /// 只动 viewport 这一行，不碰页面其余内容/动画/脚本。
     static func zoomableHTML(_ html: String) -> String {
-        let meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=5, user-scalable=yes\">"
+        let meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5, user-scalable=yes\">"
         let viewportPattern = "<meta[^>]*name\\s*=\\s*[\"']viewport[\"'][^>]*>"
         if let range = html.range(of: viewportPattern,
                                   options: [.regularExpression, .caseInsensitive]) {
@@ -2000,46 +2605,68 @@ struct WebView: UIViewRepresentable {
         return meta + html
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    static func makeConfiguredWebView() -> WKWebView {
         let config = WKWebViewConfiguration()
-        // 兜底：页面脚本动态改 viewport 锁缩放时，加载完再放开一次。
-        // 只改 viewport 的 maximum-scale/user-scalable，不注入其他逻辑，
-        // 不设消息通道，交付页与 App 仍隔离。
+        // 文档一开始就兜底 viewport（脚本动态改 viewport 锁缩放、
+        // 或没写 viewport 时）：放开捏合 + viewport-fit=cover，
+        // 并在 load 后补发一次 resize，让按窗口尺寸初始化的
+        // 画布/HUD 以真实尺寸排版。只动 viewport 与 resize 事件，
+        // 不注入其他逻辑，不设消息通道，交付页与 App 仍隔离。
         let script = WKUserScript(source: """
-            (function(){var m=document.querySelector('meta[name="viewport"]');            if(!m){m=document.createElement('meta');m.name='viewport';            document.head&&document.head.appendChild(m);}            var c=(m.getAttribute('content')||'width=device-width, initial-scale=1')            .split(',').map(function(s){return s.trim();})            .filter(function(s){return s&&!/^(maximum-scale|minimum-scale|user-scalable)/i.test(s);});            c.push('maximum-scale=5');c.push('user-scalable=yes');            m.setAttribute('content',c.join(', '));})();
-            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            (function(){function fix(){var m=document.querySelector('meta[name="viewport"]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}var c=(m.getAttribute('content')||'width=device-width, initial-scale=1').split(',').map(function(s){return s.trim();}).filter(function(s){return s&&!/^(maximum-scale|minimum-scale|user-scalable|viewport-fit)/i.test(s);});c.push('viewport-fit=cover');c.push('maximum-scale=5');c.push('user-scalable=yes');m.setAttribute('content',c.join(', '));}fix();document.addEventListener('DOMContentLoaded',fix);window.addEventListener('load',function(){fix();requestAnimationFrame(function(){window.dispatchEvent(new Event('resize'));});});})();
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         config.userContentController.addUserScript(script)
+        config.allowsInlineMediaPlayback = true
         let view = WKWebView(frame: .zero, configuration: config)
         view.allowsBackForwardNavigationGestures = true
-        view.navigationDelegate = context.coordinator
         view.backgroundColor = .systemBackground
         view.isOpaque = true
-        // 顶部空间由外层标题栏留足，网页内部不再叠加系统安全区内边距，
-        // 免得交付页顶部被双重内边距/标题栏遮挡或顶出空白
-        view.scrollView.contentInsetAdjustmentBehavior = .never
-        view.scrollView.isScrollEnabled = scrollEnabled
-        // 卡片内嵌预览时网页不抢手势，产物列表在卡片上也能正常滑；
-        // 全屏时滚动和捏合都恢复
-        view.scrollView.panGestureRecognizer.isEnabled = scrollEnabled
-        Self.applyZoomScales(view)
-        view.scrollView.pinchGestureRecognizer?.isEnabled = scrollEnabled
+        zeroInsets(view)
         return view
     }
-    func updateUIView(_ view: WKWebView, context: Context) {
-        view.scrollView.isScrollEnabled = scrollEnabled
-        view.scrollView.panGestureRecognizer.isEnabled = scrollEnabled
-        view.scrollView.pinchGestureRecognizer?.isEnabled = scrollEnabled
-        if let url {
-            // 同一个地址不重载，避免动画/操作被刷新打断
-            if context.coordinator.loadedURL == url { return }
-            context.coordinator.loadedURL = url
-            view.load(URLRequest(url: url))
-            return
+
+    func makeUIView(context: Context) -> ContainerView {
+        let container = ContainerView()
+        container.backgroundColor = .systemBackground
+        let view = WebViewPool.acquire()
+        container.webView = view
+        container.addSubview(view)
+        view.frame = container.bounds
+        view.navigationDelegate = context.coordinator
+        context.coordinator.webView = view
+        context.coordinator.scrollEnabled = scrollEnabled
+        container.onLayout = { [weak coordinator = context.coordinator] size in
+            coordinator?.boundsChanged(size)
         }
-        // 内容没变不重载，避免动画/操作被刷新打断
-        if context.coordinator.loadedHTML == html { return }
-        context.coordinator.loadedHTML = html
-        view.loadHTMLString(Self.zoomableHTML(html), baseURL: nil)
+        applyScrollState(view)
+        context.coordinator.requestLoad(html: html, url: url)
+        return container
+    }
+
+    func updateUIView(_ container: ContainerView, context: Context) {
+        guard let view = container.webView else { return }
+        context.coordinator.scrollEnabled = scrollEnabled
+        applyScrollState(view)
+        // 内容没变不重载（协调器内判重），动画/操作不被刷新打断
+        context.coordinator.requestLoad(html: html, url: url)
+    }
+
+    static func dismantleUIView(_ container: ContainerView, coordinator: Coordinator) {
+        container.onLayout = nil
+        if let view = container.webView {
+            WebViewPool.release(view)
+        }
+        container.webView = nil
+        coordinator.webView = nil
+    }
+
+    private func applyScrollState(_ view: WKWebView) {
+        view.scrollView.isScrollEnabled = scrollEnabled
+        // 卡片内嵌预览时网页不抢手势，列表在卡片上也能正常滑；
+        // 全屏时滚动和捏合都恢复
+        view.scrollView.panGestureRecognizer.isEnabled = scrollEnabled
+        Self.applyZoomScales(view, scrollEnabled: scrollEnabled)
+        Self.zeroInsets(view)
     }
 }
 
@@ -2252,7 +2879,439 @@ struct HistoryView: View {
     }
 }
 
-// MARK: - 选模型（原生 List + 搜索 + 打钩）
+
+// MARK: - 选模型华丽液态玻璃组件（单 API / 多 API / 长按直达三处统一）
+// 英雄卡（头像光圈 + 家族色极光 + 镜面高光）+ 玻璃搜索胶囊 +
+// 模型玻璃卡（选中渐变光圈 + 打钩徽标 + 倍率胶囊）+ 思考强度胶囊。
+// 真原生 SwiftUI，LazyVStack + Equatable 行，弹窗动画不卡；
+// 不用老旧原生 List/Form 观感，功能与原来一致。
+
+/// 倍率徽标（精致胶囊：家族色描边 + 磨砂底 + 高对比字）
+struct RatioBadge: View {
+    let ratioText: String
+    var family: AIFamily? = nil
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "bolt.fill").font(.caption2.weight(.bold))
+            Text("倍率 \(ratioText)").font(.app(.caption, weight: .bold))
+        }
+        .foregroundStyle(family?.readableTint ?? Color.orange)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background {
+            Capsule().fill(.regularMaterial)
+            Capsule().fill(LiquidGlass.solid)
+            Capsule().fill(LinearGradient(
+                colors: [(family?.primary ?? Color.orange).opacity(0.22), Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            Capsule().strokeBorder(
+                (family?.readableTint ?? Color.orange).opacity(0.55), lineWidth: 0.8)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+/// 选模型英雄卡：大头像光圈 + 外号/原名 + 当前模型与倍率胶囊，
+/// 家族色极光渐变 + 镜面斜光 + 大圆角玻璃。
+struct ModelPickerHero: View {
+    let family: AIFamily
+    var title: String? = nil
+    var currentModel: String = ""
+    var modelCount: Int = 0
+    var ratioText: String = ""
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(
+                        colors: [family.primary, family.secondary],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 66, height: 66)
+                    .shadow(color: family.primary.opacity(0.45), radius: 10, y: 4)
+                FamilyAvatar(family: family, size: 58)
+                    .overlay {
+                        Circle().strokeBorder(Color.white.opacity(0.75), lineWidth: 1.4)
+                    }
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 7) {
+                    Text(title ?? family.nickname)
+                        .font(.app(.title3, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if modelCount > 0 {
+                        DeliveryCapsule(text: "\(modelCount) 个模型",
+                                        systemImage: "cpu", family: family)
+                    }
+                }
+                Text(family.originalName)
+                    .font(.app(.footnote, weight: .semibold))
+                    .foregroundStyle(family.readableTint)
+                HStack(spacing: 6) {
+                    if !currentModel.isEmpty {
+                        DeliveryCapsule(text: dispModel(currentModel),
+                                        systemImage: "checkmark.circle.fill",
+                                        family: family, filled: false,
+                                        fixed: false)
+                    }
+                    if !ratioText.isEmpty {
+                        RatioBadge(ratioText: ratioText, family: family)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+            shape.fill(.regularMaterial)
+            shape.fill(LiquidGlass.solidStrong)
+            shape.fill(LinearGradient(
+                colors: [family.primary.opacity(0.30),
+                         family.secondary.opacity(0.13),
+                         Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+            shape.fill(RadialGradient(
+                colors: [family.primary.opacity(0.28), Color.clear],
+                center: .topLeading, startRadius: 0, endRadius: 260))
+            shape.fill(LinearGradient(
+                colors: [Color.white.opacity(0.36),
+                         Color.white.opacity(0.06),
+                         Color.clear],
+                startPoint: .top, endPoint: .center))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.75),
+                                 family.readableTint.opacity(0.55),
+                                 LiquidGlass.edge],
+                        startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 1)
+        }
+        .shadow(color: family.primary.opacity(0.22), radius: 14, y: 6)
+    }
+}
+
+/// 玻璃搜索胶囊（替代系统 searchable 的老旧观感，功能一致）
+struct ModelSearchField: View {
+    @Binding var text: String
+    var family: AIFamily? = nil
+    var prompt: String = "搜索模型"
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(family?.readableTint ?? Color.secondary)
+            TextField(prompt, text: $text)
+                .font(.app(.body))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focused)
+                .submitLabel(.search)
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, 15)
+        .frame(height: 48)
+        .background {
+            Capsule().fill(.regularMaterial)
+            Capsule().fill(LiquidGlass.solidStrong)
+            Capsule().fill(LinearGradient(
+                colors: [Color.white.opacity(0.28), Color.clear],
+                startPoint: .top, endPoint: .center))
+        }
+        .overlay {
+            Capsule().strokeBorder(
+                focused ? (family?.readableTint ?? Color.accentColor).opacity(0.75)
+                        : LiquidGlass.edge,
+                lineWidth: focused ? 1.4 : 0.8)
+        }
+        .shadow(color: (family?.primary ?? Color.black).opacity(0.14),
+                radius: 8, y: 3)
+    }
+}
+
+/// 模型玻璃卡行：图标光球 + 模型名完整显示（- 显示为 .）+
+/// 默认/当前徽标 + 倍率胶囊 + 选中打钩光圈。Equatable 跳过无关重绘。
+struct ModelRowCard: View, Equatable {
+    static func == (a: ModelRowCard, b: ModelRowCard) -> Bool {
+        a.model == b.model && a.selected == b.selected
+            && a.family == b.family && a.ratioText == b.ratioText
+            && a.selectedBadge == b.selectedBadge
+    }
+    let model: String
+    let selected: Bool
+    var family: AIFamily? = nil
+    var ratioText: String = ""
+    var selectedBadge: String = "默认"
+    let action: () -> Void
+
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+    private var readable: Color { family?.readableTint ?? Color(.systemGray) }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(
+                            colors: selected
+                                ? [primary, secondary]
+                                : [primary.opacity(0.28), secondary.opacity(0.18)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 40, height: 40)
+                    Circle()
+                        .fill(LinearGradient(
+                            colors: [Color.white.opacity(0.38), Color.clear],
+                            startPoint: .top, endPoint: .center))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: selected ? "sparkles" : "cpu")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(selected
+                                         ? (family?.onTint ?? Color.white)
+                                         : readable)
+                }
+                .overlay {
+                    Circle().strokeBorder(
+                        selected ? Color.white.opacity(0.65)
+                                 : readable.opacity(0.35),
+                        lineWidth: 0.9)
+                }
+                .shadow(color: selected ? primary.opacity(0.40) : Color.clear,
+                        radius: 7, y: 3)
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(dispModel(model))
+                        .font(.app(.body, weight: selected ? .bold : .medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                    if selected || !ratioText.isEmpty {
+                        HStack(spacing: 6) {
+                            if selected {
+                                DeliveryCapsule(text: selectedBadge,
+                                                systemImage: "checkmark",
+                                                family: family)
+                            }
+                            if !ratioText.isEmpty {
+                                RatioBadge(ratioText: ratioText, family: family)
+                            }
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(readable)
+                        .shadow(color: primary.opacity(0.40), radius: 5, y: 2)
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.secondary.opacity(0.65))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+                shape.fill(.regularMaterial)
+                shape.fill(LiquidGlass.solidStrong)
+                if selected {
+                    shape.fill(LinearGradient(
+                        colors: [primary.opacity(0.24),
+                                 secondary.opacity(0.10),
+                                 Color.clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                shape.fill(LinearGradient(
+                    colors: [Color.white.opacity(selected ? 0.32 : 0.20), Color.clear],
+                    startPoint: .top, endPoint: .center))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: selected
+                                ? [Color.white.opacity(0.75),
+                                   readable.opacity(0.70),
+                                   primary.opacity(0.45)]
+                                : [Color.white.opacity(0.45), LiquidGlass.edge],
+                            startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: selected ? 1.3 : 0.8)
+            }
+            .shadow(color: selected ? primary.opacity(0.26)
+                                    : Color.black.opacity(0.07),
+                    radius: selected ? 11 : 6, y: selected ? 5 : 3)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(dispModel(model))\(selected ? "，已选为\(selectedBadge)" : "")")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+/// 思考强度胶囊组（替代老旧分段控件）：选中胶囊家族色渐变 + 镜面
+/// 高光，切换时选中底以 matchedGeometry 滑动（只动 transform/opacity）。
+/// 不支持拦截由调用方在 onSelect 里处理：拒绝时 selection 不变、
+/// 胶囊自动弹回原档，调用方弹液态玻璃提示。
+struct ThinkingEffortCapsules: View {
+    let selection: ThinkingEffort?
+    var family: AIFamily? = nil
+    let onSelect: (ThinkingEffort?) -> Void
+    @Namespace private var pillNamespace
+
+    private var options: [(label: String, value: ThinkingEffort?)] {
+        [("默认", nil)] + ThinkingEffort.allCases.map { ($0.label, Optional($0)) }
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(options, id: \.label) { option in
+                let selected = selection == option.value
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        onSelect(option.value)
+                    }
+                } label: {
+                    Text(option.label)
+                        .font(.app(.subheadline, weight: .bold))
+                        .foregroundStyle(selected
+                                         ? (family?.onTint ?? Color.white)
+                                         : Color.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 40)
+                        .background {
+                            if selected {
+                                Capsule()
+                                    .fill(LinearGradient(
+                                        colors: [family?.primary ?? Color.accentColor,
+                                                 family?.secondary ?? Color.accentColor],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing))
+                                    .matchedGeometryEffect(id: "effort-pill",
+                                                           in: pillNamespace)
+                                Capsule().fill(LinearGradient(
+                                    colors: [Color.white.opacity(0.32), Color.clear],
+                                    startPoint: .top, endPoint: .center))
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("思考强度\(option.label)")
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+        .padding(5)
+        .background {
+            Capsule().fill(.regularMaterial)
+            Capsule().fill(LiquidGlass.solid)
+            Capsule().fill(LinearGradient(
+                colors: [Color.white.opacity(0.24), Color.clear],
+                startPoint: .top, endPoint: .center))
+        }
+        .overlay {
+            Capsule().strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+        }
+    }
+}
+
+/// 玻璃卡片容器（选模型/每家 API 编辑的分区统一华丽玻璃）
+struct GlassCard<Content: View>: View {
+    var family: AIFamily? = nil
+    var cornerRadius: CGFloat = 24
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        content()
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: cornerRadius,
+                                             style: .continuous)
+                shape.fill(.regularMaterial)
+                shape.fill(LiquidGlass.solidStrong)
+                if let family {
+                    shape.fill(LinearGradient(
+                        colors: [family.primary.opacity(0.16),
+                                 family.secondary.opacity(0.06),
+                                 Color.clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                shape.fill(LinearGradient(
+                    colors: [Color.white.opacity(0.28), Color.clear],
+                    startPoint: .top, endPoint: .center))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.60),
+                                     (family?.readableTint ?? LiquidGlass.edge).opacity(0.45),
+                                     LiquidGlass.edge],
+                            startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 0.9)
+            }
+            .shadow(color: (family?.primary ?? Color.black).opacity(0.15),
+                    radius: 11, y: 5)
+    }
+}
+
+/// 玻璃输入框（接口地址/密钥等，替代 Form 老旧行观感）
+struct GlassTextField: View {
+    let prompt: String
+    @Binding var text: String
+    var family: AIFamily? = nil
+    var secure = false
+    var keyboard: UIKeyboardType = .default
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Group {
+            if secure {
+                SecureField(prompt, text: $text)
+            } else {
+                TextField(prompt, text: $text)
+                    .keyboardType(keyboard)
+            }
+        }
+        .font(.app(.body))
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .focused($focused)
+        .padding(.horizontal, 14)
+        .frame(minHeight: 48)
+        .background {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(.regularMaterial)
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .fill(LiquidGlass.solid)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(
+                    focused ? (family?.readableTint ?? Color.accentColor).opacity(0.75)
+                            : LiquidGlass.edge,
+                    lineWidth: focused ? 1.4 : 0.8)
+        }
+    }
+}
+
+// MARK: - 选模型（华丽液态玻璃：英雄卡 + 搜索胶囊 + 模型玻璃卡）
 
 struct ModelPickerView: View {
     @EnvironmentObject private var store: ChatStore
@@ -2263,129 +3322,101 @@ struct ModelPickerView: View {
     @State private var toast = ""
     @State private var toastTask: Task<Void, Never>?
     @State private var effortSelection: ThinkingEffort? = nil
-    @State private var effortPickerID = UUID()
+    /// 过滤结果缓存：搜索词/模型列表变化时才重算，不在每次重绘全表扫
+    @State private var filteredModels: [String] = []
 
-    private var models: [String] {
-        var all = store.currentModels
-        // 当前选中的模型哪怕不在已读列表里也立即显示，不用先刷新才看得到
-        if !store.currentModel.isEmpty, !all.contains(store.currentModel) {
-            all.insert(store.currentModel, at: 0)
+    private var family: AIFamily { store.selectedFamily }
+
+    /// 全部模型（去重保序；当前选中的哪怕不在已读列表里也立即显示）
+    private var allModels: [String] {
+        var seen = Set<String>()
+        var all: [String] = []
+        if !store.currentModel.isEmpty {
+            all.append(store.currentModel)
+            seen.insert(store.currentModel)
         }
-        guard !search.isEmpty else { return all }
-        return all.filter { $0.localizedCaseInsensitiveContains(search) }
+        for model in store.currentModels where seen.insert(model).inserted {
+            all.append(model)
+        }
+        return all
     }
 
-    /// 思考强度选择（当前这家单独保存同步；默认 = 不指定、模型自己定。
-    /// 已实证不支持的模型选低/中/高直接拦截：分段弹回原档 + 页内
-    /// 液态玻璃悬浮提示，不静默不生效、不假装生效）
-    private var thinkingPicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("思考强度")
-                .font(.app(.subheadline, weight: .semibold))
-            Picker("思考强度", selection: Binding(
-                get: { effortSelection },
-                set: { newValue in
-                    if store.setThinkingEffort(newValue) {
-                        effortSelection = newValue
-                    } else {
-                        effortSelection = store.currentThinkingEffort
-                        effortPickerID = UUID()   // 强制分段控件弹回原档
-                        showLocalToast("当前模型不支持调整思考强度")
-                    }
-                })) {
-                Text("默认").tag(ThinkingEffort?.none)
-                ForEach(ThinkingEffort.allCases) { effort in
-                    Text(effort.label).tag(Optional(effort))
-                }
-            }
-            .id(effortPickerID)
-            .pickerStyle(.segmented)
-            .labelsHidden()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .liquidGlass(family: store.selectedFamily, cornerRadius: 20, strong: true)
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
-        .padding(.bottom, 4)
+    private func refreshFiltered() {
+        let all = allModels
+        filteredModels = search.isEmpty
+            ? all
+            : all.filter { $0.localizedCaseInsensitiveContains(search) }
     }
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                thinkingPicker
-                if !detectError.isEmpty, !models.isEmpty {
-                    Text(detectError)
-                        .font(.app(.footnote))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if models.isEmpty {
-                    ContentUnavailableView {
-                        Label("暂无模型", systemImage: "cpu")
-                    } description: {
-                        Text(store.currentConfig.isConfigured
-                             ? (detecting ? "正在读取模型列表…" : "点右上角刷新，重新读取模型列表")
-                             : "先在设置里填好接口地址和密钥")
-                    } actions: {
-                        if store.currentConfig.isConfigured, !detecting {
-                            Button("读取模型") { detect() }
-                                .buttonStyle(.borderedProminent)
+            ZStack {
+                AmbientBackground(family: family)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        ModelPickerHero(
+                            family: family,
+                            title: "\(family.nickname)的模型",
+                            currentModel: store.currentModel,
+                            modelCount: allModels.count,
+                            ratioText: store.currentConfig.ratioText)
+                        ModelSearchField(text: $search, family: family)
+                        thinkingCard
+                        if !detectError.isEmpty, !filteredModels.isEmpty {
+                            Label(detectError, systemImage: "exclamationmark.triangle.fill")
+                                .font(.app(.footnote, weight: .semibold))
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, 4)
                         }
-                    }
-                } else {
-                    List(models, id: \.self) { model in
-                        Button {
-                            store.selectModel(model)
-                            dismiss()
-                        } label: {
-                            HStack(spacing: 12) {
-                                Text(dispModel(model))
-                                    .font(.app(.body))
-                                    .foregroundStyle(.primary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 0)
-                                if model == store.currentModel {
-                                    Image(systemName: "checkmark")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.tint)
+                        if filteredModels.isEmpty {
+                            emptyState
+                        } else {
+                            ForEach(filteredModels, id: \.self) { model in
+                                ModelRowCard(
+                                    model: model,
+                                    selected: model == store.currentModel,
+                                    family: family,
+                                    ratioText: model == store.currentModel
+                                        ? store.currentConfig.ratioText : "",
+                                    selectedBadge: "当前") {
+                                    store.selectModel(model)
+                                    dismiss()
                                 }
+                                .equatable()
                             }
-                            .padding(.vertical, 6)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        .liquidGlassCardRow(family: store.selectedFamily)
                     }
-                    .listStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 16)
                 }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .liquidGlassScroll()
-            .navigationTitle("\(store.selectedFamily.nickname)的模型")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, prompt: "搜索模型")
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
+                    DeliveryActionButton(title: "关闭", systemImage: "xmark",
+                                         family: family) { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
                     if detecting {
                         ProgressView()
                     } else {
-                        Button { detect() } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .disabled(!store.currentConfig.isConfigured)
-                        .accessibilityLabel("重新读取模型")
+                        DeliveryActionButton(
+                            title: "刷新", systemImage: "arrow.clockwise",
+                            family: family, prominent: true) { detect() }
+                            .disabled(!store.currentConfig.isConfigured)
+                            .opacity(store.currentConfig.isConfigured ? 1 : 0.45)
+                            .accessibilityLabel("重新读取模型")
                     }
                 }
             }
         }
         .overlay(alignment: .bottom) {
             if !toast.isEmpty {
-                LiquidGlassToast(text: toast, family: store.selectedFamily)
+                LiquidGlassToast(text: toast, family: family)
                     .padding(.horizontal, 24)
                     .padding(.bottom, 28)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -2393,14 +3424,78 @@ struct ModelPickerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: toast)
-        .tint(store.selectedFamily.readableTint)
+        .tint(family.readableTint)
         .presentationDetents([.medium, .large])
         .onAppear {
             effortSelection = store.currentThinkingEffort
+            refreshFiltered()
             // 列表没读过就自动读一次，不用主人手动刷新；已选模型不被覆盖
             if store.currentConfig.isConfigured, store.currentModels.isEmpty {
                 detect()
             }
+        }
+        .onChange(of: search) { _, _ in refreshFiltered() }
+        .onChange(of: store.currentModels) { _, _ in refreshFiltered() }
+        .onChange(of: store.currentModel) { _, _ in refreshFiltered() }
+    }
+
+    /// 思考强度玻璃卡（当前这家单独保存同步；默认 = 不指定、模型自己定。
+    /// 已实证不支持的模型选低/中/高直接拦截：胶囊弹回原档 + 页内
+    /// 液态玻璃悬浮提示，不静默不生效、不假装生效）
+    private var thinkingCard: some View {
+        GlassCard(family: family, cornerRadius: 22) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 7) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(family.readableTint)
+                    Text("思考强度")
+                        .font(.app(.subheadline, weight: .bold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    DeliveryCapsule(
+                        text: effortSelection?.label ?? "默认",
+                        systemImage: "sparkles", family: family)
+                }
+                ThinkingEffortCapsules(selection: effortSelection, family: family) { newValue in
+                    if store.setThinkingEffort(newValue) {
+                        effortSelection = newValue
+                    } else {
+                        effortSelection = store.currentThinkingEffort
+                        showLocalToast("当前模型不支持调整思考强度")
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        GlassCard(family: family, cornerRadius: 24) {
+            VStack(spacing: 12) {
+                Image(systemName: detecting ? "antenna.radiowaves.left.and.right" : "cpu")
+                    .font(.system(size: 36, weight: .semibold))
+                    .foregroundStyle(family.readableTint)
+                Text(search.isEmpty ? "暂无模型" : "没有找到模型")
+                    .font(.app(.headline, weight: .bold))
+                    .foregroundStyle(.primary)
+                Text(!search.isEmpty
+                     ? "换个关键词试试"
+                     : (store.currentConfig.isConfigured
+                        ? (detecting ? "正在读取模型列表…" : "点右上角刷新，重新读取模型列表")
+                        : "先在设置里填好接口地址和密钥"))
+                    .font(.app(.subheadline))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                if detecting {
+                    ProgressView()
+                } else if store.currentConfig.isConfigured, search.isEmpty {
+                    LiquidGlassPrimaryButton(title: "读取模型",
+                                             systemImage: "arrow.clockwise",
+                                             family: family) { detect() }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
         }
     }
 
@@ -2420,16 +3515,17 @@ struct ModelPickerView: View {
         detecting = true
         detectError = ""
         Task { @MainActor in
-            let family: AIFamily? = store.mode == .multi ? store.selectedFamily : nil
-            if let cfg = await store.detectModels(family: family,
+            let detectFamily: AIFamily? = store.mode == .multi ? store.selectedFamily : nil
+            if let cfg = await store.detectModels(family: detectFamily,
                                                   config: store.currentConfig, silent: true) {
                 // 只合并列表，保留此刻的选择（读取期间刚选的模型不被旧快照覆盖）
-                store.applyDetectedModels(family: family, detected: cfg)
+                store.applyDetectedModels(family: detectFamily, detected: cfg)
             } else {
                 detectError = store.lastDetectError.isEmpty
                     ? "读取失败，点右上角重试" : store.lastDetectError
             }
             detecting = false
+            refreshFiltered()
         }
     }
 }
@@ -2572,9 +3668,7 @@ struct SettingsView: View {
             }
             Spacer(minLength: 0)
             if !config.ratioText.isEmpty {
-                Text("倍率 \(config.ratioText)")
-                    .font(.app(.caption, weight: .semibold))
-                    .foregroundStyle(.orange)
+                RatioBadge(ratioText: config.ratioText, family: family)
             }
             if config.isConfigured {
                 Image(systemName: "checkmark.circle.fill")
@@ -2611,7 +3705,6 @@ struct ProviderEditView: View {
     @State private var loaded = false
     @State private var toast = ""
     @State private var toastTask: Task<Void, Never>?
-    @State private var effortPickerID = UUID()
 
     /// 草稿里这个模型是否已实证不支持调整思考强度
     private var draftThinkingUnsupported: Bool {
@@ -2623,141 +3716,286 @@ struct ProviderEditView: View {
         family.map { store.providers[$0] ?? ProviderConfig() } ?? store.single
     }
 
+    private var glassFamily: AIFamily { family ?? store.selectedFamily }
+
     var body: some View {
         ZStack {
-        Form {
-            Section("接口") {
-                TextField("接口地址，如 https://…/v1", text: $baseUrl)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .liquidGlassRow()
-                SecureField(savedConfig.apiKey.isEmpty ? "API 密钥" : "已保存，留空不改", text: $apiKey)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .liquidGlassRow()
+            AmbientBackground(family: glassFamily)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ModelPickerHero(
+                        family: glassFamily,
+                        title: title,
+                        currentModel: model,
+                        modelCount: models.count,
+                        ratioText: ratioText)
+                    interfaceCard
+                    modelCard
+                    thinkingCard
+                    saveButton
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
             }
-            Section {
-                Button {
-                    detect()
-                } label: {
-                    if busy {
-                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("校验中…") }
-                    } else {
-                        Label("检测模型", systemImage: "antenna.radiowaves.left.and.right")
+            .scrollDismissesKeyboard(.interactively)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(.regularMaterial, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                if isSheet {
+                    ToolbarItem(placement: .cancellationAction) {
+                        DeliveryActionButton(title: "关闭", systemImage: "xmark",
+                                             family: glassFamily) { dismiss() }
                     }
                 }
-                .disabled(busy || baseUrl.isEmpty)
-                .liquidGlassRow()
-                if !status.isEmpty {
-                    Label(status, systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .font(.app(.subheadline))
-                        .liquidGlassRow()
-                }
-                if !models.isEmpty {
-                    NavigationLink {
-                        ModelChoiceList(models: models, selected: $model)
-                    } label: {
-                        LabeledContent("默认模型",
-                                       value: model.isEmpty ? "未选" : dispModel(model))
-                    }
-                    .liquidGlassRow()
-                } else if !model.isEmpty {
-                    LabeledContent("默认模型", value: dispModel(model))
-                        .liquidGlassRow()
-                }
-                if !ratioText.isEmpty {
-                    LabeledContent("自动读取倍率", value: ratioText)
-                        .liquidGlassRow()
-                }
-            } header: {
-                Text("模型")
-            } footer: {
-                Text("检测只拉模型列表，不发对话、不耗额度。")
             }
-            Section("思考强度") {
-                Picker("思考强度", selection: Binding(
-                    get: { thinkingEffort },
-                    set: { newValue in
-                        // 已实证不支持的模型选低/中/高直接拦截提示，
-                        // 分段弹回原档，不保存假生效的强度
-                        if newValue != nil, draftThinkingUnsupported {
-                            effortPickerID = UUID()
-                            showLocalToast("当前模型不支持调整思考强度")
-                        } else {
-                            thinkingEffort = newValue
+            .onAppear(perform: loadOnce)
+            if !saveError.isEmpty {
+                LiquidGlassDialog(
+                    family: glassFamily,
+                    title: "保存失败",
+                    message: saveError,
+                    systemImage: "exclamationmark.triangle.fill",
+                    iconTint: .red,
+                    showsContent: false,
+                    onDismiss: { saveError = "" },
+                    content: { EmptyView() },
+                    actions: {
+                        LiquidGlassDialogButton(title: "好", kind: .primary,
+                                                family: glassFamily) {
+                            saveError = ""
                         }
-                    })) {
-                    Text("默认").tag(ThinkingEffort?.none)
-                    ForEach(ThinkingEffort.allCases) { effort in
-                        Text(effort.label).tag(Optional(effort))
-                    }
+                    })
+                .zIndex(1)
+            }
+            if !toast.isEmpty {
+                VStack {
+                    Spacer()
+                    LiquidGlassToast(text: toast, family: glassFamily)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 28)
                 }
-                .id(effortPickerID)
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .liquidGlassRow()
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .allowsHitTesting(false)
+                .zIndex(2)
             }
-            Section {
-                Button {
-                    save()
-                } label: {
-                    if busy {
-                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("校验中…") }
-                    } else {
-                        Text("保存").frame(maxWidth: .infinity)
-                    }
-                }
-                .disabled(busy || baseUrl.isEmpty)
-                .liquidGlassRow()
-            }
-        }
-        .liquidGlassScroll()
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.regularMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar {
-            if isSheet {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-            }
-        }
-        .onAppear(perform: loadOnce)
-        if !saveError.isEmpty {
-            LiquidGlassDialog(
-                family: family ?? store.selectedFamily,
-                title: "保存失败",
-                message: saveError,
-                systemImage: "exclamationmark.triangle.fill",
-                iconTint: .red,
-                showsContent: false,
-                onDismiss: { saveError = "" },
-                content: { EmptyView() },
-                actions: {
-                    LiquidGlassDialogButton(title: "好", kind: .primary,
-                                            family: family ?? store.selectedFamily) {
-                        saveError = ""
-                    }
-                })
-            .zIndex(1)
-        }
-        if !toast.isEmpty {
-            VStack {
-                Spacer()
-                LiquidGlassToast(text: toast, family: family ?? store.selectedFamily)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 28)
-            }
-            .transition(.opacity.combined(with: .move(edge: .bottom)))
-            .allowsHitTesting(false)
-            .zIndex(2)
-        }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: saveError.isEmpty)
         .animation(.easeInOut(duration: 0.2), value: toast)
+        .tint(glassFamily.readableTint)
+    }
+
+    private func sectionTitle(_ text: String, systemImage: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: systemImage)
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(glassFamily.readableTint)
+            Text(text)
+                .font(.app(.subheadline, weight: .bold))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var interfaceCard: some View {
+        GlassCard(family: glassFamily) {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("接口", systemImage: "link")
+                GlassTextField(prompt: "接口地址，如 https://…/v1",
+                               text: $baseUrl, family: glassFamily,
+                               keyboard: .URL)
+                GlassTextField(
+                    prompt: savedConfig.apiKey.isEmpty ? "API 密钥" : "已保存，留空不改",
+                    text: $apiKey, family: glassFamily, secure: true)
+            }
+        }
+    }
+
+    private var modelCard: some View {
+        GlassCard(family: glassFamily) {
+            VStack(alignment: .leading, spacing: 12) {
+                sectionTitle("模型", systemImage: "cpu")
+                Button { detect() } label: {
+                    HStack(spacing: 8) {
+                        if busy {
+                            ProgressView().controlSize(.small)
+                            Text("校验中…")
+                        } else {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                            Text("检测模型")
+                        }
+                    }
+                    .font(.app(.body, weight: .bold))
+                    .foregroundStyle(glassFamily.onTint)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [glassFamily.primary, glassFamily.secondary],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [Color.white.opacity(0.30), Color.clear],
+                                startPoint: .top, endPoint: .center))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.9)
+                    }
+                    .shadow(color: glassFamily.primary.opacity(0.32), radius: 9, y: 4)
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(busy || baseUrl.isEmpty)
+                .opacity(busy || baseUrl.isEmpty ? 0.50 : 1)
+
+                if !status.isEmpty {
+                    Label(status, systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.app(.subheadline, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !models.isEmpty {
+                    NavigationLink {
+                        ModelChoiceList(models: models, selected: $model,
+                                        family: glassFamily,
+                                        ratioText: ratioText)
+                    } label: {
+                        defaultModelRow(showChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                } else if !model.isEmpty {
+                    defaultModelRow(showChevron: false)
+                }
+                if !ratioText.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("自动读取倍率")
+                            .font(.app(.subheadline, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 0)
+                        RatioBadge(ratioText: ratioText, family: glassFamily)
+                    }
+                }
+            }
+        }
+    }
+
+    private func defaultModelRow(showChevron: Bool) -> some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(
+                        colors: [glassFamily.primary, glassFamily.secondary],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 40, height: 40)
+                Image(systemName: "sparkles")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(glassFamily.onTint)
+            }
+            .overlay { Circle().strokeBorder(Color.white.opacity(0.60), lineWidth: 0.9) }
+            .shadow(color: glassFamily.primary.opacity(0.35), radius: 7, y: 3)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("默认模型")
+                    .font(.app(.footnote, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(model.isEmpty ? "未选" : dispModel(model))
+                    .font(.app(.body, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+            }
+            Spacer(minLength: 0)
+            if !model.isEmpty {
+                DeliveryCapsule(text: "默认", systemImage: "checkmark",
+                                family: glassFamily)
+            }
+            if showChevron {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.secondary.opacity(0.65))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+            shape.fill(.regularMaterial)
+            shape.fill(LiquidGlass.solid)
+            shape.fill(LinearGradient(
+                colors: [glassFamily.primary.opacity(0.16), Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(glassFamily.readableTint.opacity(0.45), lineWidth: 0.9)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var thinkingCard: some View {
+        GlassCard(family: glassFamily) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 7) {
+                    Image(systemName: "brain.head.profile")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(glassFamily.readableTint)
+                    Text("思考强度")
+                        .font(.app(.subheadline, weight: .bold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    DeliveryCapsule(text: thinkingEffort?.label ?? "默认",
+                                    systemImage: "sparkles", family: glassFamily)
+                }
+                ThinkingEffortCapsules(selection: thinkingEffort,
+                                       family: glassFamily) { newValue in
+                    // 已实证不支持的模型选低/中/高直接拦截提示，
+                    // 胶囊弹回原档，不保存假生效的强度
+                    if newValue != nil, draftThinkingUnsupported {
+                        showLocalToast("当前模型不支持调整思考强度")
+                    } else {
+                        thinkingEffort = newValue
+                    }
+                }
+            }
+        }
+    }
+
+    private var saveButton: some View {
+        Button { save() } label: {
+            HStack(spacing: 8) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                    Text("校验中…")
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                    Text("保存")
+                }
+            }
+            .font(.app(.body, weight: .bold))
+            .foregroundStyle(glassFamily.onTint)
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [glassFamily.primary, glassFamily.secondary],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Color.white.opacity(0.32), Color.clear],
+                        startPoint: .top, endPoint: .center))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.60), lineWidth: 0.9)
+            }
+            .shadow(color: glassFamily.primary.opacity(0.36), radius: 11, y: 5)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy || baseUrl.isEmpty)
+        .opacity(busy || baseUrl.isEmpty ? 0.50 : 1)
     }
 
     /// 页内液态玻璃悬浮提示，约 2 秒自动消失
@@ -2823,7 +4061,6 @@ struct ProviderEditView: View {
         // 主人确认后再点保存，不把假生效的强度存下去
         if thinkingEffort != nil, draftThinkingUnsupported {
             thinkingEffort = nil
-            effortPickerID = UUID()
             showLocalToast("当前模型不支持调整思考强度")
             return
         }
@@ -2853,45 +4090,81 @@ struct ProviderEditView: View {
 struct ModelChoiceList: View {
     let models: [String]
     @Binding var selected: String
+    var family: AIFamily? = nil
+    var ratioText: String = ""
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
+    @State private var filteredModels: [String] = []
 
-    private var filtered: [String] {
-        search.isEmpty ? models : models.filter { $0.localizedCaseInsensitiveContains(search) }
+    private var glassFamily: AIFamily { family ?? .claude }
+
+    private var dedupedModels: [String] {
+        var seen = Set<String>()
+        return models.filter { seen.insert($0).inserted }
+    }
+
+    private func refreshFiltered() {
+        let all = dedupedModels
+        filteredModels = search.isEmpty
+            ? all
+            : all.filter { $0.localizedCaseInsensitiveContains(search) }
     }
 
     var body: some View {
-        List(filtered, id: \.self) { model in
-            Button {
-                selected = model
-                dismiss()
-            } label: {
-                HStack(spacing: 12) {
-                    Text(dispModel(model))
-                        .font(.app(.body))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    if model == selected {
-                        HStack(spacing: 4) {
-                            Text("默认").font(.app(.caption, weight: .semibold))
-                            Image(systemName: "checkmark")
-                                .font(.subheadline.weight(.semibold))
+        ZStack {
+            AmbientBackground(family: glassFamily)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ModelPickerHero(
+                        family: glassFamily,
+                        title: "选择默认模型",
+                        currentModel: selected,
+                        modelCount: dedupedModels.count,
+                        ratioText: ratioText)
+                    ModelSearchField(text: $search, family: glassFamily)
+                    if filteredModels.isEmpty {
+                        GlassCard(family: glassFamily, cornerRadius: 24) {
+                            VStack(spacing: 10) {
+                                Image(systemName: "cpu")
+                                    .font(.system(size: 32, weight: .semibold))
+                                    .foregroundStyle(glassFamily.readableTint)
+                                Text("没有找到模型")
+                                    .font(.app(.headline, weight: .bold))
+                                    .foregroundStyle(.primary)
+                                Text("换个关键词试试")
+                                    .font(.app(.subheadline))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
                         }
-                        .foregroundStyle(.tint)
+                    } else {
+                        ForEach(filteredModels, id: \.self) { model in
+                            ModelRowCard(
+                                model: model,
+                                selected: model == selected,
+                                family: glassFamily,
+                                ratioText: model == selected ? ratioText : "",
+                                selectedBadge: "默认") {
+                                selected = model
+                                dismiss()
+                            }
+                            .equatable()
+                        }
                     }
                 }
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
             }
-            .buttonStyle(.plain)
-            .liquidGlassCardRow()
+            .scrollDismissesKeyboard(.interactively)
         }
-        .listStyle(.plain)
-        .liquidGlassScroll()
-        .navigationTitle("选择默认模型")
         .navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: "搜索模型")
+        .toolbarBackground(.regularMaterial, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .tint(glassFamily.readableTint)
+        .onAppear { refreshFiltered() }
+        .onChange(of: search) { _, _ in refreshFiltered() }
+        .onChange(of: models) { _, _ in refreshFiltered() }
     }
 }
 
@@ -3006,20 +4279,21 @@ struct ArtifactsView: View {
     /// 类型筛选：nil = 全部
     @State private var filter: ArtifactKind? = nil
 
-    private var presentKinds: [ArtifactKind] {
-        ArtifactKind.allCases.filter { kind in
-            (items ?? []).contains { $0.kind == kind }
-        }
+    /// 类型计数一次算好（以前每个胶囊都全表 filter 一遍，产物多时
+    /// 每次重绘 O(类型数 × 产物数)）
+    private var kindCounts: [ArtifactKind: Int] {
+        var counts: [ArtifactKind: Int] = [:]
+        for item in items ?? [] { counts[item.kind, default: 0] += 1 }
+        return counts
     }
     private var shown: [Artifact] {
         guard let items else { return [] }
         guard let filter else { return items }
         return items.filter { $0.kind == filter }
     }
-    private func count(of kind: ArtifactKind?) -> Int {
-        guard let items else { return 0 }
-        guard let kind else { return items.count }
-        return items.filter { $0.kind == kind }.count
+    private func count(of kind: ArtifactKind?, in counts: [ArtifactKind: Int]) -> Int {
+        guard let kind else { return items?.count ?? 0 }
+        return counts[kind] ?? 0
     }
 
     var body: some View {
@@ -3082,17 +4356,19 @@ struct ArtifactsView: View {
         // 收集在后台线程，不卡打开动画和滚动
         .task(id: store.artifactsFingerprint) {
             items = await store.artifacts()
-            if let filter, count(of: filter) == 0 { self.filter = nil }
+            if let filter, count(of: filter, in: kindCounts) == 0 { self.filter = nil }
         }
     }
 
     /// 类型导航条：横向可拖动，全部 + 有产物的类型，带数量
     private var typeNav: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let counts = kindCounts
+        let present = ArtifactKind.allCases.filter { (counts[$0] ?? 0) > 0 }
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 9) {
-                typeChip(kind: nil)
-                ForEach(presentKinds) { kind in
-                    typeChip(kind: kind)
+                typeChip(kind: nil, counts: counts)
+                ForEach(present) { kind in
+                    typeChip(kind: kind, counts: counts)
                 }
             }
             .padding(.horizontal, 2)
@@ -3101,7 +4377,8 @@ struct ArtifactsView: View {
         .scrollClipDisabled()
     }
 
-    private func typeChip(kind: ArtifactKind?) -> some View {
+    private func typeChip(kind: ArtifactKind?,
+                          counts: [ArtifactKind: Int]) -> some View {
         let selected = filter == kind
         let family = store.selectedFamily
         return Button {
@@ -3112,7 +4389,7 @@ struct ArtifactsView: View {
                     .font(.footnote.weight(.semibold))
                 Text(kind?.label ?? "全部")
                     .font(.app(.subheadline, weight: .semibold))
-                Text("\(count(of: kind))")
+                Text("\(count(of: kind, in: counts))")
                     .font(.app(.caption, weight: .bold))
                     .padding(.horizontal, 7)
                     .padding(.vertical, 1)
@@ -3143,7 +4420,7 @@ struct ArtifactsView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(kind?.label ?? "全部")，\(count(of: kind)) 个")
+        .accessibilityLabel("\(kind?.label ?? "全部")，\(count(of: kind, in: counts)) 个")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
@@ -3161,6 +4438,21 @@ struct ArtifactCard: View, Equatable {
             && a.artifact.url == b.artifact.url
     }
     let artifact: Artifact
+    /// 行数/字符数/日期只算一次：以前每次重绘都把整份代码切分计数
+    private let cachedLineCount: Int
+    private let cachedCharCount: Int
+    private let cachedDateText: String
+
+    init(artifact: Artifact) {
+        self.artifact = artifact
+        self.cachedLineCount = artifact.lineCount
+        self.cachedCharCount = artifact.charCount
+        self.cachedDateText = artifact.createdAt > 0
+            ? Self.dateFormatter.string(
+                from: Date(timeIntervalSince1970: artifact.createdAt / 1000))
+            : ""
+    }
+
     @State private var expanded = false      // 代码折叠展开
     @State private var showSource = false    // HTML 预览/源码切换
     @State private var showFull = false      // 全屏（HTML/大图/视频/代码）
@@ -3180,11 +4472,7 @@ struct ArtifactCard: View, Equatable {
         return formatter
     }()
 
-    private var dateText: String {
-        guard artifact.createdAt > 0 else { return "" }
-        return Self.dateFormatter.string(
-            from: Date(timeIntervalSince1970: artifact.createdAt / 1000))
-    }
+    private var dateText: String { cachedDateText }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -3202,49 +4490,25 @@ struct ArtifactCard: View, Equatable {
         }
     }
 
-    // MARK: 卡头（类型徽标 + 完整标题 + 交付者）
+    // MARK: 卡头（交付标题栏两排自适应 + 交付者）
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                HStack(spacing: 5) {
-                    Image(systemName: artifact.kind.systemImage)
-                        .font(.caption.weight(.bold))
-                    Text(badgeText)
-                        .font(.app(.caption, weight: .bold))
-                }
-                .foregroundStyle(family?.onTint ?? Color.white)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background {
-                    Capsule().fill(LinearGradient(
-                        colors: [primary, secondary],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                    Capsule().fill(LinearGradient(
-                        colors: [Color.white.opacity(0.28), Color.clear],
-                        startPoint: .top, endPoint: .center))
-                }
-                .overlay {
-                    Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
-                }
-                if artifact.code != nil {
-                    Text("\(artifact.lineCount) 行 · \(artifact.charCount) 字符")
-                        .font(.app(.caption))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 10) {
+            // 与气泡/全屏同一套：宽时一排，窄时第一排标题完整、
+            // 第二排类型/行数/日期胶囊，不再一排挤不开截断
+            DeliveryHeader(
+                title: artifact.title,
+                typeText: badgeText,
+                typeIcon: artifact.kind.systemImage,
+                metaText: artifact.code != nil
+                    ? "\(cachedLineCount) 行 · \(cachedCharCount) 字符" : nil,
+                family: family,
+                titleFont: .app(.headline, weight: .semibold)) {
                 if !dateText.isEmpty {
-                    Text(dateText)
-                        .font(.app(.caption))
-                        .foregroundStyle(.secondary)
+                    DeliveryCapsule(text: dateText, systemImage: "clock",
+                                    family: family, filled: false)
                 }
             }
-            // 标题完整换行显示，禁止省略号截断
-            Text(artifact.title)
-                .font(.app(.headline, weight: .semibold))
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
             HStack(alignment: .top, spacing: 8) {
                 MessageFamilyAvatar(family: family, size: 26)
                 VStack(alignment: .leading, spacing: 1) {
@@ -3283,16 +4547,12 @@ struct ArtifactCard: View, Equatable {
             if showSource, let code = artifact.code {
                 foldedCode(code)
             } else {
-                // 卡片内 WKWebView 直接运行动画/脚本；关网页自身滚动让
-                // 产物列表能滑，全屏打开后滚动和捏合放大都恢复
-                WebView(html: artifact.code ?? "", url: artifact.url,
-                        scrollEnabled: false)
-                    .frame(height: 340)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
-                    }
+                // 卡片内 WKWebView 直接运行动画/脚本（延迟创建 + 复用池，
+                // 快速滑动不白建网页进程）；关网页自身滚动让产物列表能滑，
+                // 全屏打开后滚动和捏合放大都恢复。预览区上方是独立标题栏，
+                // 宿主不叠加覆盖，交付页顶部完整露出。
+                DeferredWebPreview(html: artifact.code ?? "", url: artifact.url,
+                                   family: family, height: 380)
             }
         case .image:
             if let url = artifact.url {
@@ -3400,7 +4660,7 @@ struct ArtifactCard: View, Equatable {
                 withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 5) {
-                    Text(expanded ? "收起代码" : "展开代码（\(artifact.lineCount) 行）")
+                    Text(expanded ? "收起代码" : "展开代码（\(cachedLineCount) 行）")
                         .font(.app(.footnote, weight: .semibold))
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
                         .font(.caption.weight(.bold))
@@ -3539,7 +4799,8 @@ struct ArtifactCard: View, Equatable {
         switch artifact.kind {
         case .html:
             HTMLPreviewView(title: artifact.title,
-                            html: artifact.code ?? "", url: artifact.url)
+                            html: artifact.code ?? "", url: artifact.url,
+                            family: family, typeText: badgeText)
         case .image:
             if let url = artifact.url {
                 ZoomableImageView(url: url) { showFull = false }
@@ -3549,7 +4810,8 @@ struct ArtifactCard: View, Equatable {
                 ZoomableVideoView(url: url) { showFull = false }
             }
         case .code:
-            FullCodeView(title: artifact.title, code: artifact.code ?? "")
+            FullCodeView(title: artifact.title, code: artifact.code ?? "",
+                         family: family, typeText: badgeText)
         case .audio, .file:
             EmptyView()
         }
