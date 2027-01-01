@@ -290,9 +290,23 @@ final class ChatStore: ObservableObject {
     var historyConversations: [Conversation] {
         visibleConversations.filter { !$0.messages.isEmpty || $0.id == selectedConversationID }
     }
+    /// 当前对话下标缓存：界面每批流式刷新要取多次 messages，
+    /// 旧版每次 first(where:) 全表扫对话（选中失效时还要把全部
+    /// 对话 filter+sort 一遍），纯浪费。下标命中且 id 对得上直接用。
+    private var currentConversationIndex: Int? = nil
     var currentConversation: Conversation? {
-        conversations.first { $0.id == selectedConversationID && !$0.isDeleted }
-            ?? visibleConversations.first
+        if let i = currentConversationIndex, conversations.indices.contains(i),
+           conversations[i].id == selectedConversationID,
+           !conversations[i].isDeleted {
+            return conversations[i]
+        }
+        if let i = conversations.firstIndex(
+            where: { $0.id == selectedConversationID && !$0.isDeleted }) {
+            currentConversationIndex = i
+            return conversations[i]
+        }
+        currentConversationIndex = nil
+        return visibleConversations.first
     }
     // MARK: - 全部产物（专属产物页 + 顶栏角标 + 设置页计数同一口径）
     //
@@ -826,10 +840,21 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// 流式落批下标缓存：每批（最快 40ms）不再全表扫对话+消息找位置
+    private var deltaIndexCache: (convID: String, msgID: String, i: Int, j: Int)? = nil
     private func applyDeltaBatch(_ batch: (convID: String, msgID: String, text: String)) {
+        if let c = deltaIndexCache, c.convID == batch.convID, c.msgID == batch.msgID,
+           conversations.indices.contains(c.i),
+           conversations[c.i].id == batch.convID,
+           conversations[c.i].messages.indices.contains(c.j),
+           conversations[c.i].messages[c.j].id == batch.msgID {
+            conversations[c.i].messages[c.j].content += batch.text
+            return
+        }
         guard let i = conversations.firstIndex(where: { $0.id == batch.convID }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == batch.msgID })
         else { return }
+        deltaIndexCache = (batch.convID, batch.msgID, i, j)
         conversations[i].messages[j].content += batch.text
     }
 
