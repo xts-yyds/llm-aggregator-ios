@@ -328,13 +328,27 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     /// 切换 AI/模型不串改旧回复；参数被拒降级后改记为 nil=默认）。
     /// nil 本身分不清「默认」和「旧历史没数据」，靠下面 recorded 区分。
     var thinkingEffort: ThinkingEffort? = nil
-    /// 强度是否已记录：true 才在气泡上显示「思考 · 高/中/低/默认」；
-    /// 旧历史为 nil 就不显示，绝不编造一个默认冒充。
+    /// 强度是否已记录：true 显示实际强度「思考 · 高/中/低/默认」；
+    /// 旧历史为 nil 表示没记录，气泡标「思考 · 默认（未记录）」——
+    /// 可见标注、但不编造实际强度冒充记录。
     var thinkingEffortRecorded: Bool? = nil
+    /// App 自己的提示（如未配置提醒），不是哪家 AI 的回复：
+    /// 不借头像、也不标思考强度（可选字段，旧数据为 nil）
+    var isSystemNotice: Bool? = nil
 
-    /// 气泡强度标注文案；没记录过的旧回复为 nil（不显示、不编造）
+    /// 是不是 App 自己的提示：新数据认标记，旧数据认固定文案开头
+    var isAppNotice: Bool {
+        isSystemNotice == true
+            || (family == nil && model == nil
+                && content.hasPrefix("还没填接口地址"))
+    }
+
+    /// 气泡强度标注文案：每条 AI 回复都可见。已记录显示实际强度，
+    /// 没记录过的旧回复显示「思考 · 默认（未记录）」，不编造。
     var thinkingEffortBubbleLabel: String? {
-        thinkingEffortRecorded == true ? ThinkingEffort.bubbleLabel(thinkingEffort) : nil
+        thinkingEffortRecorded == true
+            ? ThinkingEffort.bubbleLabel(thinkingEffort)
+            : "思考 · 默认（未记录）"
     }
 
     /// 渲染/标注用的固定身份（谁回复显示谁，数据要真实）：
@@ -386,7 +400,9 @@ struct Conversation: Identifiable, Codable, Equatable {
         return model.isEmpty ? nil : model
     }
     var lastPreview: String {
-        let t = messages.last?.content ?? ""
+        // 只取开头一小段做预览：最后一句是长代码时，整份跑正则
+        // 压空白会在历史列表滚动时反复烧全文，预览一行也用不上
+        let t = String((messages.last?.content ?? "").prefix(240))
         return t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
@@ -426,14 +442,16 @@ func autoTitle(from text: String) -> String {
     return s.isEmpty ? "新对话" : s
 }
 
-/// 代码顶栏交付命名：优先取代码里的 <title> / 一级标题，否则语言交付
+/// 代码顶栏交付命名：优先取代码里的 <title> / 一级标题，否则语言交付。
+/// 只扫开头一段：标题都在文件头，流式每帧全文正则扫长代码纯烧帧率。
 func deliveryTitle(lang: String, code: String) -> String {
-    if let r = code.range(of: "<title>([^<]+)</title>", options: [.regularExpression, .caseInsensitive]) {
-        let t = String(code[r]).replacingOccurrences(of: "</?title>", with: "", options: [.regularExpression, .caseInsensitive])
+    let head = String(code.prefix(6000))
+    if let r = head.range(of: "<title>([^<]+)</title>", options: [.regularExpression, .caseInsensitive]) {
+        let t = String(head[r]).replacingOccurrences(of: "</?title>", with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespaces)
         if !t.isEmpty { return t + " · 网页交付" }
     }
-    for line in code.split(separator: "\n").prefix(30) {
+    for line in head.split(separator: "\n").prefix(30) {
         let l = line.trimmingCharacters(in: .whitespaces)
         if l.hasPrefix("# ") { return String(l.dropFirst(2)) + " · 交付" }
     }
@@ -546,8 +564,10 @@ func parseRichSegments(_ text: String) -> [RichSegment] {
                 //    先把第一份出卡，再开第二份，两份都显示；
                 // 2) 还没写完 → 续写拼接时模型重启了围栏，丢掉这行、
                 //    继续当同一份代码，别把后半段切成正文。
-                let soFar = (codeLines ?? []).joined(separator: "\n").lowercased()
-                if soFar.contains("</html>") {
+                let finishedHTML = (codeLines ?? []).contains {
+                    $0.range(of: "</html>", options: .caseInsensitive) != nil
+                }
+                if finishedHTML {
                     flushCode()
                     startCode(marker: fence.marker, count: fence.count,
                               lang: fenceLang(fence.info))
@@ -557,7 +577,8 @@ func parseRichSegments(_ text: String) -> [RichSegment] {
                 continue
             }
             codeLines?.append(line)
-            if implicitHTML, line.lowercased().contains("</html>") {
+            if implicitHTML,
+               line.range(of: "</html>", options: .caseInsensitive) != nil {
                 flushCode()
             }
             continue
@@ -600,13 +621,15 @@ func hasUnclosedCodeFence(_ text: String) -> Bool {
     for line in text.components(separatedBy: "\n") {
         if inCode {
             if implicitHTML {
-                if line.lowercased().contains("</html>") {
+                if line.range(of: "</html>", options: .caseInsensitive) != nil {
                     inCode = false
                     implicitHTML = false
                 }
                 continue
             }
-            if line.lowercased().contains("</html>") { sawHTMLClose = true }
+            if line.range(of: "</html>", options: .caseInsensitive) != nil {
+                sawHTMLClose = true
+            }
             if let fence = fenceInfo(line), fence.marker == marker, fence.count >= fenceCount {
                 if fence.info.isEmpty {
                     inCode = false
@@ -771,9 +794,10 @@ func collectArtifacts(from conversations: [Conversation]) -> [Artifact] {
                     // 空代码块是还没生成完的占位，不是交付，不进产物页
                     guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     else { continue }
+                    let head = code.prefix(2048).lowercased()
                     let isHTML = ["html", "htm"].contains(lang.lowercased())
-                        || code.lowercased().contains("<html")
-                        || code.lowercased().contains("<!doctype html")
+                        || head.contains("<html")
+                        || head.contains("<!doctype html")
                     collected.append(Artifact(
                         id: "\(conv.id)|\(message.id)|\(index)",
                         kind: isHTML ? .html : .code,

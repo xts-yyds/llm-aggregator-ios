@@ -10,6 +10,47 @@ private final class ThinkingEffortBox {
     init(_ value: ThinkingEffort?) { self.value = value }
 }
 
+/// 流式 delta 缓冲（线程安全）：接口每来一个 token 只往这里追加，
+/// 不再逐 token 建一个 MainActor 任务往主线程塞——长输出时成千上万
+/// 个小任务排队本身就拖帧。界面每 80ms 从这里整批取走刷一次。
+private final class StreamDeltaBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var text = ""
+    private var target: (convID: String, msgID: String)? = nil
+    private var scheduled = false
+
+    /// 追加一段 delta；返回 true 表示调用方需要安排一次定时刷新
+    /// （同一批里只安排一次，后续 token 只追加不建任务）。
+    /// 目标消息变了先把旧批交出去，避免串到别的消息上。
+    func append(_ delta: String, convID: String, msgID: String)
+        -> (flushNow: (convID: String, msgID: String, text: String)?,
+            schedule: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        var flushNow: (convID: String, msgID: String, text: String)? = nil
+        if let t = target, t.convID != convID || t.msgID != msgID, !text.isEmpty {
+            flushNow = (t.convID, t.msgID, text)
+            text = ""
+        }
+        target = (convID, msgID)
+        text += delta
+        if scheduled { return (flushNow, false) }
+        scheduled = true
+        return (flushNow, true)
+    }
+
+    /// 取走当前整批（界面刷新/生成收尾时调用）
+    func drain() -> (convID: String, msgID: String, text: String)? {
+        lock.lock()
+        defer { lock.unlock() }
+        scheduled = false
+        guard let t = target, !text.isEmpty else { text = ""; return nil }
+        let batch = (t.convID, t.msgID, text)
+        text = ""
+        return batch
+    }
+}
+
 /// 悬浮提示事件：带 id，同一句话重复出现也能再次弹出（2 秒消失在界面层处理）
 struct ToastEvent: Identifiable, Equatable {
     let id = UUID()
@@ -281,11 +322,20 @@ final class ChatStore: ObservableObject {
     /// 设置页「我的数据」产物数：与产物页同口径（回收站不算、
     /// 完全相同代码去重、媒体/文件链接也算）。缓存新鲜用缓存，
     /// 过期同步收集一次（设置页打开时调用，不在流式渲染路径上）。
+    private var artifactCountRefreshing = false
+
     var artifactCount: Int {
-        let fingerprint = artifactsFingerprint
-        if artifactsCacheFingerprint != fingerprint {
-            artifactsCache = collectArtifacts(from: conversations)
-            artifactsCacheFingerprint = fingerprint
+        // 设置页读这个数时绝不同步解析全部历史（打开设置就卡一下）：
+        // 缓存过期先返回旧数、后台收集完再通知界面刷新
+        if artifactsCacheFingerprint != artifactsFingerprint,
+           !artifactCountRefreshing {
+            artifactCountRefreshing = true
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.artifacts()
+                self.artifactCountRefreshing = false
+                self.objectWillChange.send()
+            }
         }
         return artifactsCache.count
     }
@@ -612,8 +662,12 @@ final class ChatStore: ObservableObject {
                 }
             }
         } else {
+            // 思考强度生成一开始就记进消息，气泡从第一帧就显示实际档位，
+            // 不先闪一下「未记录」；不支持降级时后面会改记为默认
             let msg = ChatMessage(role: .assistant, content: "", partial: true,
-                                  family: family, model: model)
+                                  family: family, model: model,
+                                  thinkingEffort: cfg.thinkingEffort,
+                                  thinkingEffortRecorded: true)
             assistantID = msg.id
             if let i = conversations.firstIndex(where: { $0.id == convID }) {
                 conversations[i].messages.append(msg)
@@ -661,7 +715,8 @@ final class ChatStore: ObservableObject {
                             self.showToast("当前模型不支持调整思考强度，已按默认继续")
                         }
                     }) { [weak self] delta in
-                    Task { @MainActor in self?.appendDelta(delta, convID: convID, msgID: assistantID) }
+                    // 只往线程安全缓冲里追加，不逐 token 建主线程任务
+                    self?.appendDelta(delta, convID: convID, msgID: assistantID)
                 }
                 // 等最后一批 delta 落地并刷出缓冲
                 try? await Task.sleep(nanoseconds: 120_000_000)
@@ -721,30 +776,36 @@ final class ChatStore: ObservableObject {
         return out
     }
 
-    // 流式 delta 先缓冲、每 80ms 合并刷一次界面，避免逐 token 全量重排掉帧
-    private var pendingDelta = ""
-    private var pendingTarget: (convID: String, msgID: String)? = nil
-    private var flushTask: Task<Void, Never>? = nil
+    // 流式 delta 先进线程安全缓冲、每 80ms 合并刷一次界面，
+    // 避免逐 token 全量重排掉帧，也不再逐 token 建主线程任务
+    private nonisolated let deltaBuffer = StreamDeltaBuffer()
 
-    private func appendDelta(_ delta: String, convID: String, msgID: String) {
-        if let t = pendingTarget, t.convID != convID || t.msgID != msgID { flushPendingDelta() }
-        pendingTarget = (convID, msgID)
-        pendingDelta += delta
-        guard flushTask == nil else { return }
-        flushTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 80_000_000)
-            self?.flushTask = nil
-            self?.flushPendingDelta()
+    private nonisolated func appendDelta(_ delta: String, convID: String, msgID: String) {
+        // ChatStore 是 MainActor 类，但这个方法只碰线程安全缓冲，
+        // 标 nonisolated 让接口回调线程直接追加、不排队等主线程。
+        // 需要安排刷新/立即落批时才跳回主线程，且一批只跳一次。
+        let result = deltaBuffer.append(delta, convID: convID, msgID: msgID)
+        if let batch = result.flushNow {
+            Task { @MainActor [weak self] in self?.applyDeltaBatch(batch) }
+        }
+        if result.schedule {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 80_000_000)
+                self?.flushPendingDelta()
+            }
         }
     }
 
+    private func applyDeltaBatch(_ batch: (convID: String, msgID: String, text: String)) {
+        guard let i = conversations.firstIndex(where: { $0.id == batch.convID }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == batch.msgID })
+        else { return }
+        conversations[i].messages[j].content += batch.text
+    }
+
     private func flushPendingDelta() {
-        guard let t = pendingTarget, !pendingDelta.isEmpty else { pendingDelta = ""; return }
-        let text = pendingDelta
-        pendingDelta = ""
-        guard let i = conversations.firstIndex(where: { $0.id == t.convID }),
-              let j = conversations[i].messages.firstIndex(where: { $0.id == t.msgID }) else { return }
-        conversations[i].messages[j].content += text
+        guard let batch = deltaBuffer.drain() else { return }
+        applyDeltaBatch(batch)
     }
     private func messageContent(convID: String, msgID: String) -> String {
         conversations.first { $0.id == convID }?.messages.first { $0.id == msgID }?.content ?? ""
@@ -770,9 +831,11 @@ final class ChatStore: ObservableObject {
     }
     private func appendAssistant(_ text: String, to convID: String) {
         guard let i = conversations.firstIndex(where: { $0.id == convID }) else { return }
-        // 这是 App 自己的提示、不是哪家 AI 的回复：不借当前 AI 的头像/名字
+        // 这是 App 自己的提示、不是哪家 AI 的回复：不借当前 AI 的头像/名字，
+        // 也不标思考强度
         conversations[i].messages.append(ChatMessage(
-            role: .assistant, content: text, family: nil, model: nil))
+            role: .assistant, content: text, family: nil, model: nil,
+            isSystemNotice: true))
         conversations[i].updatedAt = nowMs()
         persistAndPush()
     }
@@ -1072,6 +1135,7 @@ final class ChatStore: ObservableObject {
                             md["thinkingEffort"] = m.thinkingEffort?.rawValue ?? "default"
                             md["thinkingEffortRecorded"] = true
                         }
+                        if m.isSystemNotice == true { md["isSystemNotice"] = true }
                         return md
                     }
                 ]
@@ -1211,7 +1275,9 @@ final class ChatStore: ObservableObject {
                     thinkingEffortRecorded: (m["thinkingEffortRecorded"] as? Bool) == true
                         || m["thinkingEffort"] != nil
                         ? true
-                        : localMsg?.thinkingEffortRecorded)
+                        : localMsg?.thinkingEffortRecorded,
+                    isSystemNotice: (m["isSystemNotice"] as? Bool) == true
+                        ? true : localMsg?.isSystemNotice)
             }
             // 标题/命名标注固定：本地手动改过的标题不被云端冲掉，
             // 命名那家本地有就保留本地，没有才用云端的 titleFamily。
@@ -1317,14 +1383,23 @@ final class ChatStore: ObservableObject {
             .appendingPathComponent("state-v2.json")
     }
 
+    /// 落盘串行队列：全部历史 JSON 编码+写文件不在主线程做，
+    /// 历史里有长代码时同步编码会让发送/切换那一下明显卡帧。
+    /// 串行队列保证后写的覆盖先写的、顺序不乱。
+    private let persistQueue = DispatchQueue(label: "llm-aggregator.persist",
+                                             qos: .utility)
+
     private func persistLocal() {
         var provs: [String: ProviderConfig] = [:]
         for (f, p) in providers { var c = p; c.apiKey = ""; provs[f.rawValue] = c }
         var s = single; s.apiKey = ""
         let state = LocalState(conversations: conversations, selectedConversationID: selectedConversationID,
                                mode: mode, selectedFamily: selectedFamily, providers: provs, single: s)
-        if let data = try? JSONEncoder().encode(state) {
-            try? data.write(to: storageURL, options: .atomic)
+        let url = storageURL
+        persistQueue.async {
+            if let data = try? JSONEncoder().encode(state) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
