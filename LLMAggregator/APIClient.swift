@@ -105,29 +105,90 @@ struct APIClient {
 
     // MARK: - 流式聊天，返回 finish_reason / stop_reason
 
+    /// 思考强度参数被拒的明确信号：400 且报错点名 reasoning_effort /
+    /// thinking / budget，或明确说是参数不支持/不认识。只有这种
+    /// 「明确 400 参数错误」才允许去掉思考参数重发；其余错误一律不重发。
+    static func isThinkingParamError(_ error: APIError) -> Bool {
+        guard error.statusCode == 400 else { return false }
+        let desc = (error.errorDescription ?? "").lowercased()
+        let named = ["reasoning_effort", "reasoning effort", "thinking",
+                     "budget_tokens", "budget tokens"]
+        if named.contains(where: { desc.contains($0) }) { return true }
+        let generic = ["unsupported parameter", "unknown parameter",
+                       "unrecognized parameter", "invalid parameter",
+                       "unexpected parameter", "extra inputs are not permitted"]
+        return generic.contains(where: { desc.contains($0) })
+    }
+
+    /// onThinkingUnsupported：思考参数被接口明确拒绝、即将去掉参数
+    /// 降级重发时回调一次，界面据此明确提示并标记该模型不支持。
     func streamChat(base: String, key: String, model: String, messages: [ChatMessage],
+                    thinkingEffort: ThinkingEffort? = nil,
+                    onThinkingUnsupported: @escaping () -> Void = {},
                     onDelta: @escaping (String) -> Void) async throws -> String {
+        // 是否已经收到过生成内容：收到过就绝不因任何错误重发，防重复扣费
+        var receivedDelta = false
+        let tracked: (String) -> Void = { delta in
+            receivedDelta = true
+            onDelta(delta)
+        }
         do {
             return try await streamOpenAI(base: base, key: key, model: model, messages: messages,
-                                          maxTokens: 65536, onDelta: onDelta)
+                                          maxTokens: 65536, thinkingEffort: thinkingEffort,
+                                          onDelta: tracked)
         } catch let error as APIError {
+            // 思考强度不被这个模型/中转站认：明确 400 参数错误且未生成，
+            // 去掉思考参数按原链路重发一次（降级后不再带参数，不会循环）
+            if thinkingEffort != nil, !receivedDelta, Self.isThinkingParamError(error) {
+                onThinkingUnsupported()
+                return try await streamChat(base: base, key: key, model: model,
+                                            messages: messages, thinkingEffort: nil,
+                                            onThinkingUnsupported: onThinkingUnsupported,
+                                            onDelta: onDelta)
+            }
             // 输出上限被拒：降档到不设上限再发（明确未生成，不重复扣费）
             let desc = (error.errorDescription ?? "").lowercased()
-            if error.statusCode == 400, desc.contains("max_tokens") || desc.contains("max tokens") {
-                return try await streamOpenAI(base: base, key: key, model: model, messages: messages,
-                                              maxTokens: nil, onDelta: onDelta)
+            if error.statusCode == 400, !receivedDelta,
+               desc.contains("max_tokens") || desc.contains("max tokens")
+                || desc.contains("max_completion_tokens") {
+                do {
+                    return try await streamOpenAI(base: base, key: key, model: model,
+                                                  messages: messages, maxTokens: nil,
+                                                  thinkingEffort: thinkingEffort,
+                                                  onDelta: tracked)
+                } catch let retryError as APIError
+                    where thinkingEffort != nil && !receivedDelta
+                        && Self.isThinkingParamError(retryError) {
+                    onThinkingUnsupported()
+                    return try await streamOpenAI(base: base, key: key, model: model,
+                                                  messages: messages, maxTokens: nil,
+                                                  thinkingEffort: nil, onDelta: onDelta)
+                }
             }
             // 只有明确未生成的格式错误才换 Anthropic；401/429/超时/空回复绝不重发
-            if let s = error.statusCode, [400, 404, 405, 422].contains(s) {
-                return try await streamAnthropic(base: base, key: key, model: model, messages: messages,
-                                                 maxTokens: 65536, onDelta: onDelta)
+            if let s = error.statusCode, [400, 404, 405, 422].contains(s), !receivedDelta {
+                do {
+                    return try await streamAnthropic(base: base, key: key, model: model,
+                                                     messages: messages, maxTokens: 65536,
+                                                     thinkingEffort: thinkingEffort,
+                                                     onDelta: tracked)
+                } catch let anthropicError as APIError
+                    where thinkingEffort != nil && !receivedDelta
+                        && Self.isThinkingParamError(anthropicError) {
+                    // Anthropic 格式也不认思考参数：去掉再发一次
+                    onThinkingUnsupported()
+                    return try await streamAnthropic(base: base, key: key, model: model,
+                                                     messages: messages, maxTokens: 65536,
+                                                     thinkingEffort: nil, onDelta: onDelta)
+                }
             }
             throw error
         }
     }
 
     private func streamOpenAI(base: String, key: String, model: String, messages: [ChatMessage],
-                              maxTokens: Int?, onDelta: @escaping (String) -> Void) async throws -> String {
+                              maxTokens: Int?, thinkingEffort: ThinkingEffort?,
+                              onDelta: @escaping (String) -> Void) async throws -> String {
         let url = try endpoint(base: base, path: "/v1/chat/completions")
         var payload: [String: Any] = [
             "model": model,
@@ -135,6 +196,9 @@ struct APIClient {
             "messages": messages.map { ["role": $0.role.rawValue, "content": $0.content] }
         ]
         if let maxTokens { payload["max_tokens"] = maxTokens }
+        // OpenAI 格式思考强度：推理类模型认 reasoning_effort，普通模型
+        // 可能 400 拒绝，由 streamChat 的降级逻辑去掉重发
+        if let thinkingEffort { payload["reasoning_effort"] = thinkingEffort.rawValue }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (bytes, response) = try await session.bytes(for: request(url: url, key: key, method: "POST", body: body))
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
@@ -166,7 +230,8 @@ struct APIClient {
     }
 
     private func streamAnthropic(base: String, key: String, model: String, messages: [ChatMessage],
-                                 maxTokens: Int, onDelta: @escaping (String) -> Void) async throws -> String {
+                                 maxTokens: Int, thinkingEffort: ThinkingEffort?,
+                                 onDelta: @escaping (String) -> Void) async throws -> String {
         let url = try endpoint(base: base, path: "/v1/messages")
         let system = messages.filter { $0.role == .system }.map(\.content).joined(separator: "\n")
         var payload: [String: Any] = [
@@ -176,6 +241,13 @@ struct APIClient {
             "messages": messages.filter { $0.role != .system }
                 .map { ["role": $0.role.rawValue, "content": $0.content] }
         ]
+        // Anthropic 格式思考强度：thinking.budget_tokens，且 max_tokens 必须
+        // 大于 budget（这里 maxTokens 固定 65536，高档 16384 也够）。
+        // 思考过程本身（thinking_delta）不进正文，下面解析只取 text。
+        if let thinkingEffort {
+            payload["thinking"] = ["type": "enabled",
+                                   "budget_tokens": thinkingEffort.anthropicBudgetTokens]
+        }
         if !system.isEmpty { payload["system"] = system }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let (bytes, response) = try await session.bytes(for: request(url: url, key: key, method: "POST", body: body, anthropic: true))

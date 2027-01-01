@@ -18,7 +18,7 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         case .gemini: return "哈基米"
         case .glm: return "嘎啦嘛"
         case .grok: return "小G"
-        case .kimi: return "月之暗面娘"
+        case .kimi: return "月之暗面"
         case .qwen: return "千问大小姐"
         }
     }
@@ -65,7 +65,7 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
     //   哈基米 Gemini    原始 #8483DC -> tint #7F7ED9（紫发）
     //   嘎啦嘛 GLM       原始 #3A4469 -> tint #111111（主人指定固定黑色，不用采样色）
     //   小G Grok         原始 #FDD7AA -> tint #D9AF7E（金发）
-    //   月之暗面娘 Kimi  原始 #353579 -> tint #3A3A85（深蓝裙）
+    //   月之暗面 Kimi  原始 #353579 -> tint #3A3A85（深蓝裙）
     //   千问大小姐 Qwen  原始 #9AA4E9 -> tint #7E89D9（蓝紫发）
     //
     // secondary 为同色相深一档（S+0.08、V×0.80，脚本同出），只作渐变；
@@ -80,7 +80,7 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         case .gemini: return (red: Double(0x7F) / 255, green: Double(0x7E) / 255, blue: Double(0xD9) / 255)  // 哈基米 Gemini #7F7ED9
         case .glm: return (red: Double(0x11) / 255, green: Double(0x11) / 255, blue: Double(0x11) / 255)  // 嘎啦嘛 GLM #111111 固定黑色
         case .grok: return (red: Double(0xD9) / 255, green: Double(0xAF) / 255, blue: Double(0x7E) / 255)  // 小G Grok #D9AF7E
-        case .kimi: return (red: Double(0x3A) / 255, green: Double(0x3A) / 255, blue: Double(0x85) / 255)  // 月之暗面娘 Kimi #3A3A85
+        case .kimi: return (red: Double(0x3A) / 255, green: Double(0x3A) / 255, blue: Double(0x85) / 255)  // 月之暗面 Kimi #3A3A85
         case .qwen: return (red: Double(0x7E) / 255, green: Double(0x89) / 255, blue: Double(0xD9) / 255)  // 千问大小姐 Qwen #7E89D9
         }
     }
@@ -94,7 +94,7 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         case .gemini: return (red: Double(0x58) / 255, green: Double(0x57) / 255, blue: Double(0xAD) / 255)  // 哈基米 Gemini #5857AD
         case .glm: return (red: Double(0x3A) / 255, green: Double(0x3A) / 255, blue: Double(0x3C) / 255)  // 嘎啦嘛 GLM #3A3A3C 深灰
         case .grok: return (red: Double(0xAD) / 255, green: Double(0x86) / 255, blue: Double(0x57) / 255)  // 小G Grok #AD8657
-        case .kimi: return (red: Double(0x26) / 255, green: Double(0x26) / 255, blue: Double(0x6A) / 255)  // 月之暗面娘 Kimi #26266A
+        case .kimi: return (red: Double(0x26) / 255, green: Double(0x26) / 255, blue: Double(0x6A) / 255)  // 月之暗面 Kimi #26266A
         case .qwen: return (red: Double(0x57) / 255, green: Double(0x62) / 255, blue: Double(0xAD) / 255)  // 千问大小姐 Qwen #5762AD
         }
     }
@@ -209,6 +209,51 @@ enum UserBubble {
     static let textColor = Color.black.opacity(0.88)
 }
 
+// MARK: - 思考强度（每家单独保存；nil = 默认不指定，跟以前一样由模型自己定）
+//
+// 不是所有模型都能调：
+//  - OpenAI 格式（/v1/chat/completions）：推理类模型认 reasoning_effort
+//    （low/medium/high）；普通模型可能直接 400 拒绝这个参数。
+//  - Anthropic 格式（/v1/messages）：支持 extended thinking 的模型认
+//    thinking.budget_tokens；不支持的同样会 400。
+// 接口没有能力查询、光看模型名也判断不准（中转站可能翻译/吞掉参数），
+// 所以不支持只能靠实证：请求层只在「明确 400 参数错误且一个字都没生成」
+// 时去掉该参数重发一次（见 APIClient.streamChat），绝不在已生成/超时/
+// 限流时重发，不重复扣费；同时明确提示主人「当前模型不支持调整思考
+// 强度」，并把这个接口+模型标记为不支持（随配置保存同步）。之后再
+// 尝试切换强度直接提示并拦截，不静默不生效、不假装生效；这条回复的
+// 气泡按实际用的强度标注（降级后是「思考 · 默认」）。
+
+enum ThinkingEffort: String, CaseIterable, Codable, Identifiable {
+    case low, medium, high
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .low: return "低"
+        case .medium: return "中"
+        case .high: return "高"
+        }
+    }
+    /// Anthropic thinking budget（token 数，最低 1024；max_tokens 必须大于它）
+    var anthropicBudgetTokens: Int {
+        switch self {
+        case .low: return 1024
+        case .medium: return 4096
+        case .high: return 16384
+        }
+    }
+    /// 云端/旧数据里存的字符串解析：「default」/空/认不出来都当默认不指定
+    static func fromStored(_ raw: String?) -> ThinkingEffort? {
+        guard let raw else { return nil }
+        return ThinkingEffort(rawValue: raw.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+    /// 回复气泡上的强度标注文案（nil = 默认不指定）：「思考 · 高/中/低/默认」
+    static func bubbleLabel(_ effort: ThinkingEffort?) -> String {
+        "思考 · \(effort?.label ?? "默认")"
+    }
+}
+
 // MARK: - 每家 API 配置
 
 struct ProviderConfig: Codable, Equatable {
@@ -218,6 +263,35 @@ struct ProviderConfig: Codable, Equatable {
     var ratio: Double? = nil
     var ratioGroup: String = ""
     var models: [String] = []
+    /// 这家的思考强度（可选字段，旧本地/云端数据没有就是默认不指定）
+    var thinkingEffort: ThinkingEffort? = nil
+    /// 已实证不支持调整思考强度的「接口地址 + 模型」标记（接口明确
+    /// 400 拒绝思考参数后记下；可选字段，旧数据没有就是还没标记过）。
+    /// 按接口+模型记：同一模型换中转站可能又能调，不一棍子打死。
+    var thinkingUnsupportedModels: [String]? = nil
+
+    /// 不支持标记的键：接口地址归一化（去 /v1 等后缀、统一大小写）+ 模型名
+    static func thinkingSupportKey(baseUrl: String, model: String) -> String {
+        let base = (APIClient.normalizedBase(baseUrl)
+            ?? baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)).lowercased()
+        return base + "\n" + model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    /// 这个模型在这条接口上是否已实证不支持调整思考强度
+    func isThinkingUnsupported(model: String) -> Bool {
+        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let key = Self.thinkingSupportKey(baseUrl: baseUrl, model: model)
+        return (thinkingUnsupportedModels ?? []).contains(key)
+    }
+
+    /// 记下这个模型在这条接口上不支持调整思考强度（重复记不重复加）
+    mutating func markThinkingUnsupported(model: String) {
+        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let key = Self.thinkingSupportKey(baseUrl: baseUrl, model: model)
+        var list = thinkingUnsupportedModels ?? []
+        if !list.contains(key) { list.append(key) }
+        thinkingUnsupportedModels = list
+    }
 
     var isConfigured: Bool {
         !baseUrl.trimmingCharacters(in: .whitespaces).isEmpty
@@ -247,6 +321,21 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var family: AIFamily? = nil
     /// 这条消息当时用的模型名（固定随消息走，旧数据为 nil）
     var model: String? = nil
+    /// 这条回复实际生成耗时（秒，含自动续写各轮；续写时累加）。
+    /// 旧历史没有这个数据就是 nil，界面不显示、绝不编造。
+    var durationSeconds: Double? = nil
+    /// 这条回复实际使用的思考强度（生成开始定死、随消息保存同步，
+    /// 切换 AI/模型不串改旧回复；参数被拒降级后改记为 nil=默认）。
+    /// nil 本身分不清「默认」和「旧历史没数据」，靠下面 recorded 区分。
+    var thinkingEffort: ThinkingEffort? = nil
+    /// 强度是否已记录：true 才在气泡上显示「思考 · 高/中/低/默认」；
+    /// 旧历史为 nil 就不显示，绝不编造一个默认冒充。
+    var thinkingEffortRecorded: Bool? = nil
+
+    /// 气泡强度标注文案；没记录过的旧回复为 nil（不显示、不编造）
+    var thinkingEffortBubbleLabel: String? {
+        thinkingEffortRecorded == true ? ThinkingEffort.bubbleLabel(thinkingEffort) : nil
+    }
 
     /// 渲染/标注用的固定身份（谁回复显示谁，数据要真实）：
     /// 消息自己的 model 能认定哪家就以 model 为准——旧版错冻的
@@ -308,6 +397,14 @@ struct Conversation: Identifiable, Codable, Equatable {
 /// 模型名显示时把 - 换成 .（只改显示，调用仍用真名）
 func dispModel(_ model: String) -> String {
     model.replacingOccurrences(of: "-", with: ".")
+}
+
+/// 回复耗时显示：60 秒内一位小数（如 12.3秒），超过显示分秒（如 1分23秒）
+func dispDuration(_ seconds: Double) -> String {
+    let s = max(0, seconds)
+    if s < 60 { return String(format: "%.1f秒", s) }
+    let total = Int(s.rounded())
+    return "\(total / 60)分\(total % 60)秒"
 }
 
 /// 对话名按第一句话自动精简：去掉寒暄/客套前缀、链接、代码块，整句完整作标题不截断
@@ -542,4 +639,186 @@ func hasUnclosedCodeFence(_ text: String) -> Bool {
         }
     }
     return inCode
+}
+
+// MARK: - 全部产物（专属产物页数据，与网页后台 ai.vivo50.vip 产物页同一口径）
+//
+// 来源：本地 + 云同步合并后的全部历史对话（store.conversations 本就是
+// 两边合并的结果），只收 AI 回复里的交付物——代码/HTML 代码块、图片、
+// 视频、音频、文件链接；主人自己发的消息不算交付。回收站对话
+// （deletedAt 已标记）整段不算，和后台产物页一致。
+// 完全相同的代码只留一份（代码字符串逐字相同才去重，差一个字都算
+// 两份），同一个媒体/文件链接也只留一份；保留最新那次交付的卡，
+// 交付者外号 + 模型按那条消息自己的固定身份标注（resolvedFamily /
+// model），切换当前 AI、同步合并都不改标，身份不明显示通用 AI 不猜。
+
+enum ArtifactKind: String, CaseIterable, Identifiable {
+    case html, image, video, audio, code, file
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .html: return "HTML 网页"
+        case .image: return "图片"
+        case .video: return "视频"
+        case .audio: return "音频"
+        case .code: return "代码"
+        case .file: return "文件"
+        }
+    }
+    var systemImage: String {
+        switch self {
+        case .html: return "globe"
+        case .image: return "photo"
+        case .video: return "film"
+        case .audio: return "music.note"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .file: return "shippingbox"
+        }
+    }
+}
+
+struct Artifact: Identifiable, Equatable {
+    var id: String
+    var kind: ArtifactKind
+    /// 标题完整显示不截断：代码/HTML 用交付命名（<title>/一级标题），
+    /// 媒体/文件用文件名
+    var title: String
+    /// 代码语言（媒体/文件为扩展名，可能为空）
+    var lang: String = ""
+    /// 代码/HTML 本体（链接类产物为 nil）
+    var code: String? = nil
+    /// 图片/视频/音频/文件/网页链接（代码块产物为 nil）
+    var url: URL? = nil
+    /// 交付者固定身份（谁交付显示谁；身份不明为 nil 显示通用 AI）
+    var family: AIFamily? = nil
+    /// 交付当时用的模型名（旧数据为 nil 就不显示，不编造）
+    var model: String? = nil
+    /// 出自哪段对话（卡上标明，方便找回上下文）
+    var conversationTitle: String = ""
+    /// 交付时间（毫秒时间戳，与消息 createdAt 一致）
+    var createdAt: Double = 0
+
+    var lineCount: Int {
+        guard let code else { return 0 }
+        return code.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+    var charCount: Int { code?.count ?? 0 }
+    /// 交付者标注：外号 + 模型（模型显示时 - 换 .，与气泡一致）
+    var delivererText: String {
+        let name = family?.nickname ?? "AI"
+        if let model, !model.isEmpty { return "\(name) · \(dispModel(model))" }
+        return name
+    }
+}
+
+/// 正文里的链接提取（与气泡内 MediaRow 同一口径，再去掉句尾标点；
+/// 中文标点不进链接——「…/a.mp3，文件」里的逗号后文字不能被吞成 URL）
+private let artifactURLRegex = try? NSRegularExpression(
+    pattern: "https?://[^\\s)\"'<>，。；：、！？）】》」』…]+")
+
+private func artifactURLs(in text: String) -> [URL] {
+    guard text.contains("http"), let regex = artifactURLRegex else { return [] }
+    let range = NSRange(text.startIndex..., in: text)
+    let trailing = CharacterSet(charactersIn: "，。；：、,.!?;:）】》」』…")
+    return regex.matches(in: text, range: range).compactMap { match in
+        guard let r = Range(match.range, in: text) else { return nil }
+        var s = String(text[r])
+        while let last = s.unicodeScalars.last, trailing.contains(last) {
+            s.removeLast()
+        }
+        return URL(string: s)
+    }
+}
+
+/// 按扩展名给链接产物分类（与气泡内媒体分类一致，另补 heic/flac）
+private func artifactKind(for url: URL) -> ArtifactKind {
+    switch url.pathExtension.lowercased() {
+    case "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif": return .image
+    case "mp4", "mov", "m4v", "webm": return .video
+    case "mp3", "wav", "m4a", "aac", "ogg", "flac": return .audio
+    case "html", "htm": return .html
+    default: return .file
+    }
+}
+
+private func artifactFileTitle(for url: URL, kind: ArtifactKind) -> String {
+    let name = url.lastPathComponent.removingPercentEncoding ?? url.lastPathComponent
+    if !name.isEmpty, name != "/" { return name }
+    switch kind {
+    case .image: return "图片"
+    case .video: return "视频"
+    case .audio: return "音频"
+    case .html: return "网页"
+    default: return "文件"
+    }
+}
+
+/// 从全部对话收集产物：回收站不算、只收 AI 交付、最新在前、
+/// 完全相同代码/同一链接去重（保留最新那次交付的卡）。
+/// 纯函数不碰界面状态，调用方放后台线程跑，不卡流式滚动。
+func collectArtifacts(from conversations: [Conversation]) -> [Artifact] {
+    var collected: [Artifact] = []
+    let visible = conversations
+        .filter { !$0.isDeleted }
+        .sorted { $0.updatedAt > $1.updatedAt }
+    for conv in visible {
+        for message in conv.messages.reversed() where message.role == .assistant {
+            let segments = parseRichSegments(message.content)
+            for (index, segment) in segments.enumerated() {
+                switch segment {
+                case .code(let lang, let code):
+                    // 空代码块是还没生成完的占位，不是交付，不进产物页
+                    guard !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    else { continue }
+                    let isHTML = ["html", "htm"].contains(lang.lowercased())
+                        || code.lowercased().contains("<html")
+                        || code.lowercased().contains("<!doctype html")
+                    collected.append(Artifact(
+                        id: "\(conv.id)|\(message.id)|\(index)",
+                        kind: isHTML ? .html : .code,
+                        title: deliveryTitle(lang: lang, code: code),
+                        lang: lang,
+                        code: code,
+                        family: message.resolvedFamily,
+                        model: message.model,
+                        conversationTitle: conv.title,
+                        createdAt: message.createdAt))
+                case .text(let text):
+                    for (urlIndex, url) in artifactURLs(in: text).enumerated() {
+                        let kind = artifactKind(for: url)
+                        collected.append(Artifact(
+                            id: "\(conv.id)|\(message.id)|\(index)-\(urlIndex)",
+                            kind: kind,
+                            title: artifactFileTitle(for: url, kind: kind),
+                            lang: url.pathExtension.lowercased(),
+                            url: url,
+                            family: message.resolvedFamily,
+                            model: message.model,
+                            conversationTitle: conv.title,
+                            createdAt: message.createdAt))
+                    }
+                }
+            }
+        }
+    }
+    // 最新交付在前；同一条消息里的多份交付保持原顺序（第一份在前）。
+    // Swift sorted 是稳定排序，createdAt 相同不打乱收集顺序。
+    let newestFirst = collected.sorted { $0.createdAt > $1.createdAt }
+    var seen = Set<String>()
+    var result: [Artifact] = []
+    for artifact in newestFirst {
+        let key: String
+        if let code = artifact.code {
+            key = "code\n" + code
+        } else if let url = artifact.url {
+            key = "url\n" + url.absoluteString
+        } else {
+            key = artifact.id
+        }
+        if seen.insert(key).inserted {
+            result.append(artifact)
+        }
+    }
+    return result
 }

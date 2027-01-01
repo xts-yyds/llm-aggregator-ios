@@ -3,6 +3,13 @@ import SwiftUI
 
 enum APIMode: String, Codable { case single, multi }
 
+/// 本轮生成实际用的思考强度（引用盒）：参数被拒降级时回调同步改回
+/// 默认，后续自动续写轮次不再重复带被拒的参数、不会反复报错提示。
+private final class ThinkingEffortBox {
+    var value: ThinkingEffort?
+    init(_ value: ThinkingEffort?) { self.value = value }
+}
+
 /// 悬浮提示事件：带 id，同一句话重复出现也能再次弹出（2 秒消失在界面层处理）
 struct ToastEvent: Identifiable, Equatable {
     let id = UUID()
@@ -19,6 +26,8 @@ final class ChatStore: ObservableObject {
     @Published var single = ProviderConfig()
     @Published var isSending = false
     @Published var generatingID: String? = nil
+    /// 本轮生成开始时刻（界面据此实时显示已用时；结束清掉，总耗时写进消息）
+    @Published var generationStartedAt: Date? = nil
     @Published var continueMessageID: String? = nil
     @Published var statusMessage = ""
     @Published var errorMessage = ""
@@ -160,6 +169,62 @@ final class ChatStore: ObservableObject {
     }
     var currentModel: String { currentConfig.model }
     var currentModels: [String] { currentConfig.models }
+    /// 当前这家（单 API 即中转站）的思考强度，nil = 默认不指定
+    var currentThinkingEffort: ThinkingEffort? { currentConfig.thinkingEffort }
+
+    /// 当前模型在这条接口上是否已实证不支持调整思考强度
+    var currentThinkingUnsupported: Bool {
+        currentConfig.isThinkingUnsupported(model: currentModel)
+    }
+
+    /// 改思考强度立即保存并同步（走现有设置同步机制，每家单独存）。
+    /// 已实证不支持的模型再选低/中/高：直接拦截、不保存假生效，
+    /// 返回 false 由界面弹液态玻璃提示「当前模型不支持调整思考强度」；
+    /// 选回默认永远允许。
+    @discardableResult
+    func setThinkingEffort(_ effort: ThinkingEffort?) -> Bool {
+        if effort != nil, currentThinkingUnsupported { return false }
+        if mode == .single {
+            single.thinkingEffort = effort
+        } else {
+            var p = providers[selectedFamily] ?? ProviderConfig()
+            p.thinkingEffort = effort
+            providers[selectedFamily] = p
+        }
+        persistAndPush()
+        return true
+    }
+
+    /// 记下某家（单 API 传 nil）这个模型不支持调整思考强度：
+    /// 标记落盘同步；若这家当前选的正是这个模型，强度一并切回默认，
+    /// 之后切换会被拦截提示、发送也不再重复带被拒参数。
+    /// 主人中途已切到别的模型时不碰他刚选的强度。
+    private func markThinkingUnsupported(mode generationMode: APIMode,
+                                         family: AIFamily?, baseUrl: String,
+                                         model: String) {
+        // 标记键按生成时那条接口记；配置后来改了地址也不串
+        var marker = ProviderConfig()
+        marker.baseUrl = baseUrl
+        marker.markThinkingUnsupported(model: model)
+        let key = marker.thinkingUnsupportedModels?.first
+        func apply(to config: inout ProviderConfig) {
+            if let key, !(config.thinkingUnsupportedModels ?? []).contains(key) {
+                config.thinkingUnsupportedModels =
+                    (config.thinkingUnsupportedModels ?? []) + [key]
+            }
+            if config.model.lowercased() == model.lowercased() {
+                config.thinkingEffort = nil
+            }
+        }
+        if generationMode == .single {
+            apply(to: &single)
+        } else if let family {
+            var p = providers[family] ?? ProviderConfig()
+            apply(to: &p)
+            providers[family] = p
+        }
+        persistAndPush()
+    }
     var isConfigured: Bool { currentConfig.isConfigured && !currentModel.isEmpty }
 
     var visibleConversations: [Conversation] {
@@ -173,13 +238,56 @@ final class ChatStore: ObservableObject {
         conversations.first { $0.id == selectedConversationID && !$0.isDeleted }
             ?? visibleConversations.first
     }
-    var artifactCount: Int {
-        // 按分段解析数交付：裸 HTML、续写重启围栏、多份交付都算得准
-        visibleConversations.reduce(0) { sum, c in
-            sum + c.messages.reduce(0) { $0 + parseRichSegments($1.content).filter {
-                if case .code = $0 { return true }; return false
-            }.count }
+    // MARK: - 全部产物（专属产物页 + 顶栏角标 + 设置页计数同一口径）
+    //
+    // 收集要解析全部历史，绝不能在流式渲染里反复跑：用对话指纹缓存，
+    // 指纹只看对话 id/更新时间/消息条数（流式生成中这三样不变，内容
+    // 变长不触发重收集，生成结束 updatedAt 变化才刷新一次）。
+    // 真正收集放后台线程（collectArtifacts 是纯函数），界面不卡。
+
+    private var artifactsCache: [Artifact] = []
+    private var artifactsCacheFingerprint: Int? = nil
+
+    /// 对话指纹：任一段对话新增/删除/改名/新消息/同步合并都会变；
+    /// 流式输出中途不变（updatedAt 只在生成结束时写）。
+    var artifactsFingerprint: Int {
+        var hasher = Hasher()
+        for conv in conversations where !conv.isDeleted {
+            hasher.combine(conv.id)
+            hasher.combine(conv.updatedAt)
+            hasher.combine(conv.messages.count)
         }
+        return hasher.finalize()
+    }
+
+    /// 产物列表（缓存新鲜直接返回；过期在后台线程重新收集）。
+    /// 收集期间数据又变了就不写缓存，下次调用按新指纹再收。
+    func artifacts(force: Bool = false) async -> [Artifact] {
+        let fingerprint = artifactsFingerprint
+        if !force, artifactsCacheFingerprint == fingerprint {
+            return artifactsCache
+        }
+        let snapshot = conversations
+        let collected = await Task.detached(priority: .userInitiated) {
+            collectArtifacts(from: snapshot)
+        }.value
+        if artifactsFingerprint == fingerprint {
+            artifactsCache = collected
+            artifactsCacheFingerprint = fingerprint
+        }
+        return collected
+    }
+
+    /// 设置页「我的数据」产物数：与产物页同口径（回收站不算、
+    /// 完全相同代码去重、媒体/文件链接也算）。缓存新鲜用缓存，
+    /// 过期同步收集一次（设置页打开时调用，不在流式渲染路径上）。
+    var artifactCount: Int {
+        let fingerprint = artifactsFingerprint
+        if artifactsCacheFingerprint != fingerprint {
+            artifactsCache = collectArtifacts(from: conversations)
+            artifactsCacheFingerprint = fingerprint
+        }
+        return artifactsCache.count
     }
     var messageCount: Int { visibleConversations.reduce(0) { $0 + $1.messages.count } }
 
@@ -288,8 +396,21 @@ final class ChatStore: ObservableObject {
            conversations[i].messages.isEmpty {
             conversations[i].model = model
         }
-        // 模型名立即显示（工具栏读 currentModel），再给个悬浮确认
-        showToast("模型：\(dispModel(model))")
+        // 切到已实证不支持调强度的模型、而强度还停在低/中/高：
+        // 立刻切回默认并明确提示，不等发送时才发现没生效
+        if currentThinkingEffort != nil, currentThinkingUnsupported {
+            if mode == .single {
+                single.thinkingEffort = nil
+            } else {
+                var p = providers[selectedFamily] ?? ProviderConfig()
+                p.thinkingEffort = nil
+                providers[selectedFamily] = p
+            }
+            showToast("当前模型不支持调整思考强度")
+        } else {
+            // 模型名立即显示（工具栏读 currentModel），再给个悬浮确认
+            showToast("模型：\(dispModel(model))")
+        }
         persistAndPush()
     }
 
@@ -335,12 +456,21 @@ final class ChatStore: ObservableObject {
     // MARK: - 配置保存 / 检测模型
 
     func saveProvider(_ family: AIFamily, config: ProviderConfig) {
+        var config = config
+        // 编辑期间刚实证的不支持标记不能被旧草稿覆盖掉
+        config.thinkingUnsupportedModels = Array(Set(
+            (config.thinkingUnsupportedModels ?? [])
+                + (providers[family]?.thinkingUnsupportedModels ?? [])))
         providers[family] = config
         KeychainStore.save(config.apiKey, account: "api-key-\(family.rawValue)")
         persistAndPush()
     }
 
     func saveSingle(_ config: ProviderConfig) {
+        var config = config
+        config.thinkingUnsupportedModels = Array(Set(
+            (config.thinkingUnsupportedModels ?? [])
+                + (single.thinkingUnsupportedModels ?? [])))
         single = config
         KeychainStore.save(config.apiKey, account: "api-key-single")
         persistAndPush()
@@ -429,12 +559,18 @@ final class ChatStore: ObservableObject {
     func stopGenerating() {
         sendTask?.cancel()
         isSending = false
-        generatingID = nil
+        // generatingID/generationStartedAt 留给 generate 收尾清：
+        // 已用时先无缝变成这条回复的总耗时，不闪没
         persistAndPush()
     }
 
     private func generate(convID: String, continuing: String?) async {
-        defer { isSending = false; generatingID = nil; persistAndPush() }
+        defer {
+            isSending = false
+            generatingID = nil
+            generationStartedAt = nil
+            persistAndPush()
+        }
         var cfg = currentConfig
         var model = currentModel
         // 新回复生成开始时定死身份，中途切 AI 也不改这条消息的头像/标注
@@ -483,14 +619,48 @@ final class ChatStore: ObservableObject {
                 conversations[i].messages.append(msg)
             }
         }
+        // 本轮实际思考强度：已实证不支持的模型不再带参数、直接按默认
+        // 发送并明确提示（强度设置一并切回默认），不假装选的强度生效
+        let generationMode = mode
+        let effortBox = ThinkingEffortBox(cfg.thinkingEffort)
+        if effortBox.value != nil, cfg.isThinkingUnsupported(model: model) {
+            effortBox.value = nil
+            markThinkingUnsupported(mode: generationMode, family: family,
+                                    baseUrl: cfg.baseUrl, model: model)
+            showToast("当前模型不支持调整思考强度，已按默认发送")
+        }
+        // 续写失败且一个字没新增时恢复原标注，不拿本轮尝试冒充已回复
+        let priorMessage = conversations.first { $0.id == convID }?
+            .messages.first { $0.id == assistantID }
+        let priorContentCount = priorMessage?.content.count ?? 0
+        // 实际强度定死写进这条消息随它保存同步，生成中气泡就明显显示；
+        // 参数被拒降级时回调改记为默认，旧回复不被切换 AI/模型串改
+        setMessageThinkingEffort(effortBox.value, convID: convID, msgID: assistantID)
         generatingID = assistantID
+        // 计时从真正开始生成算（含自动续写各轮、思考等待），界面实时显示
+        let startedAt = Date()
+        generationStartedAt = startedAt
 
         var rounds = 0
         while rounds < 12 {
             rounds += 1
             let history = buildHistory(convID: convID, assistantID: assistantID, continuing: rounds > 1 || continuing != nil)
             do {
-                let finish = try await client.streamChat(base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history) { [weak self] delta in
+                let finish = try await client.streamChat(
+                    base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history,
+                    thinkingEffort: effortBox.value,
+                    onThinkingUnsupported: { [weak self] in
+                        // 接口明确拒绝思考参数：后续续写轮次也切回默认，
+                        // 标记该模型不支持、气泡改记默认、明确提示主人
+                        effortBox.value = nil
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.setMessageThinkingEffort(nil, convID: convID, msgID: assistantID)
+                            self.markThinkingUnsupported(mode: generationMode, family: family,
+                                                         baseUrl: cfg.baseUrl, model: model)
+                            self.showToast("当前模型不支持调整思考强度，已按默认继续")
+                        }
+                    }) { [weak self] delta in
                     Task { @MainActor in self?.appendDelta(delta, convID: convID, msgID: assistantID) }
                 }
                 // 等最后一批 delta 落地并刷出缓冲
@@ -506,8 +676,14 @@ final class ChatStore: ObservableObject {
                 break
             } catch {
                 flushPendingDelta()
-                if Task.isCancelled { break }
                 let content = messageContent(convID: convID, msgID: assistantID)
+                if content.count == priorContentCount {
+                    // 一个字都没新增（失败/停了）：恢复生成前的标注
+                    setMessageThinkingEffort(priorMessage?.thinkingEffort,
+                                             recorded: priorMessage?.thinkingEffortRecorded == true,
+                                             convID: convID, msgID: assistantID)
+                }
+                if Task.isCancelled { break }
                 if content.isEmpty {
                     setMessageContent("⚠️ \(error.localizedDescription)", convID: convID, msgID: assistantID)
                 } else {
@@ -515,6 +691,14 @@ final class ChatStore: ObservableObject {
                 }
                 break
             }
+        }
+        // 总耗时固定写进这条消息（续写在原有耗时上累加；旧消息没有
+        // 原耗时就只记本轮实测，不编造之前的）
+        if let i = conversations.firstIndex(where: { $0.id == convID }),
+           let j = conversations[i].messages.firstIndex(where: { $0.id == assistantID }) {
+            let elapsed = Date().timeIntervalSince(startedAt)
+            conversations[i].messages[j].durationSeconds =
+                (conversations[i].messages[j].durationSeconds ?? 0) + elapsed
         }
         setPartial(false, convID: convID, msgID: assistantID)
         if let i = conversations.firstIndex(where: { $0.id == convID }) {
@@ -569,6 +753,15 @@ final class ChatStore: ObservableObject {
         guard let i = conversations.firstIndex(where: { $0.id == convID }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == msgID }) else { return }
         conversations[i].messages[j].content = text
+    }
+    /// 把实际思考强度写进这条消息（recorded=false 表示没生成、清掉标注）
+    private func setMessageThinkingEffort(_ effort: ThinkingEffort?,
+                                          recorded: Bool = true,
+                                          convID: String, msgID: String) {
+        guard let i = conversations.firstIndex(where: { $0.id == convID }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == msgID }) else { return }
+        conversations[i].messages[j].thinkingEffort = effort
+        conversations[i].messages[j].thinkingEffortRecorded = recorded ? true : nil
     }
     private func setPartial(_ partial: Bool, convID: String, msgID: String) {
         guard let i = conversations.firstIndex(where: { $0.id == convID }),
@@ -773,14 +966,21 @@ final class ChatStore: ObservableObject {
             let p = providers[f] ?? ProviderConfig()
             var d: [String: Any] = ["baseUrl": p.baseUrl, "apiKey": p.apiKey,
                                     "model": p.model, "defaultModel": p.model,
-                                    "models": p.models]
+                                    "models": p.models,
+                                    // 思考强度随设置同步；"default" 表示不指定，
+                                    // 免得云端旧值在同步时把本地的「默认」顶回来
+                                    "thinkingEffort": p.thinkingEffort?.rawValue ?? "default",
+                                    // 不支持标记随设置同步，换设备也不用再试错一次
+                                    "thinkingUnsupportedModels": p.thinkingUnsupportedModels ?? []]
             if let r = p.ratio { d["ratio"] = r; d["modelRatio"] = r }
             if !p.ratioGroup.isEmpty { d["ratioGroup"] = p.ratioGroup }
             provs[f.rawValue] = d
         }
         return ["version": 2, "mode": mode.rawValue, "providers": provs,
                 "single": ["baseUrl": single.baseUrl, "apiKey": single.apiKey,
-                           "model": single.model, "models": single.models]]
+                           "model": single.model, "models": single.models,
+                           "thinkingEffort": single.thinkingEffort?.rawValue ?? "default",
+                           "thinkingUnsupportedModels": single.thinkingUnsupportedModels ?? []]]
     }
 
     private func applyCloudSettings(_ raw: Any,
@@ -803,6 +1003,16 @@ final class ChatStore: ObservableObject {
             let changedDuringSync = !modelsAtStart.isEmpty && p.model != (modelsAtStart[f] ?? "")
             if !model.isEmpty, !changedDuringSync { p.model = model }
             if let list = v["models"] as? [String], !list.isEmpty { p.models = list }
+            // 云端有思考强度字段才覆盖（含 "default"=不指定）；
+            // 旧云端数据没这个字段时保留本地选择，不清掉
+            if v["thinkingEffort"] != nil {
+                p.thinkingEffort = ThinkingEffort.fromStored(v["thinkingEffort"] as? String)
+            }
+            // 不支持标记本地与云端取并集，哪边实证过都不丢
+            if let list = v["thinkingUnsupportedModels"] as? [String] {
+                p.thinkingUnsupportedModels = Array(Set(
+                    (p.thinkingUnsupportedModels ?? []) + list))
+            }
             if let r = (v["ratio"] as? NSNumber)?.doubleValue { p.ratio = r }
             if let g = v["ratioGroup"] as? String { p.ratioGroup = g }
             providers[f] = p
@@ -818,6 +1028,13 @@ final class ChatStore: ObservableObject {
                 single.model = m
             }
             if let list = s["models"] as? [String], !list.isEmpty { single.models = list }
+            if s["thinkingEffort"] != nil {
+                single.thinkingEffort = ThinkingEffort.fromStored(s["thinkingEffort"] as? String)
+            }
+            if let list = s["thinkingUnsupportedModels"] as? [String] {
+                single.thinkingUnsupportedModels = Array(Set(
+                    (single.thinkingUnsupportedModels ?? []) + list))
+            }
         }
         if !modeChangedDuringSync {
             if anyConfigured { mode = .multi }
@@ -848,6 +1065,13 @@ final class ChatStore: ObservableObject {
                         // 推云端也带固定身份：存的 family 优先，旧消息按自己 model 推断的也冻结带上
                         if let family = m.resolvedFamily { md["family"] = family.rawValue }
                         if let model = m.model { md["model"] = model }
+                        if let duration = m.durationSeconds { md["durationSeconds"] = duration }
+                        // 实际思考强度随消息同步（"default"=默认）；
+                        // 没记录过的旧消息不带字段，同步回来也不编造
+                        if m.thinkingEffortRecorded == true {
+                            md["thinkingEffort"] = m.thinkingEffort?.rawValue ?? "default"
+                            md["thinkingEffortRecorded"] = true
+                        }
                         return md
                     }
                 ]
@@ -973,7 +1197,21 @@ final class ChatStore: ObservableObject {
                     content: content,
                     createdAt: (m["createdAt"] as? NSNumber)?.doubleValue ?? updated,
                     family: family,
-                    model: model)
+                    model: model,
+                    // 耗时云端有就用云端的，云端旧数据没有就保留本地实测的；
+                    // 两边都没有就是 nil，界面不显示、不编造
+                    durationSeconds: (m["durationSeconds"] as? NSNumber)?.doubleValue
+                        ?? localMsg?.durationSeconds,
+                    // 实际思考强度：云端有记录用云端的，云端旧数据没有
+                    // 就保留本地记录；两边都没有就是没记录、不显示
+                    thinkingEffort: (m["thinkingEffortRecorded"] as? Bool) == true
+                        || m["thinkingEffort"] != nil
+                        ? ThinkingEffort.fromStored(m["thinkingEffort"] as? String)
+                        : localMsg?.thinkingEffort,
+                    thinkingEffortRecorded: (m["thinkingEffortRecorded"] as? Bool) == true
+                        || m["thinkingEffort"] != nil
+                        ? true
+                        : localMsg?.thinkingEffortRecorded)
             }
             // 标题/命名标注固定：本地手动改过的标题不被云端冲掉，
             // 命名那家本地有就保留本地，没有才用云端的 titleFamily。

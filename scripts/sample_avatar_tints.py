@@ -40,7 +40,7 @@ FAMILIES = [
     ("gemini", "哈基米 Gemini"),
     ("glm", "嘎啦嘛 GLM"),
     ("grok", "小G Grok"),
-    ("kimi", "月之暗面娘 Kimi"),
+    ("kimi", "月之暗面 Kimi"),
     ("qwen", "千问大小姐 Qwen"),
 ]
 
