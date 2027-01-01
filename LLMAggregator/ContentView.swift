@@ -296,18 +296,28 @@ struct LiquidGlassSheetBackground: View {
 
 private struct LiquidGlassSheetModifier: ViewModifier {
     let family: AIFamily
+    /// 内容自身已铺满不透明背景时可为 true：跳过整屏 regularMaterial
+    /// 磨砂（被内容完全盖住，只是白白多一层全屏模糊拖慢转场），
+    /// 外观与原先一致。
+    var opaqueContent: Bool = false
     func body(content: Content) -> some View {
         content
             .presentationCornerRadius(32)
             .presentationDragIndicator(.visible)
-            .presentationBackground { LiquidGlassSheetBackground(family: family) }
+            .presentationBackground {
+                if opaqueContent {
+                    Color(.systemBackground)
+                } else {
+                    LiquidGlassSheetBackground(family: family)
+                }
+            }
     }
 }
 
 extension View {
     /// 所有弹窗 sheet 统一液态玻璃：大圆角 + 抓手 + 玻璃背景
-    func liquidGlassSheet(family: AIFamily) -> some View {
-        modifier(LiquidGlassSheetModifier(family: family))
+    func liquidGlassSheet(family: AIFamily, opaqueContent: Bool = false) -> some View {
+        modifier(LiquidGlassSheetModifier(family: family, opaqueContent: opaqueContent))
     }
     /// sheet 内的 List/Form：隐藏系统底色，让玻璃背景透出来。
     /// 导航栏不许隐藏背景：下滑时标题栏要有磨砂遮罩底，文字才可读、
@@ -677,7 +687,9 @@ struct ContentView: View {
             NavigationStack {
                 ProviderEditView(family: family, isSheet: true)
             }
-            .liquidGlassSheet(family: family)
+            // ProviderEditView 自带整屏 AmbientBackground（不透明），
+            // 无需再叠整屏磨砂 sheet 背景
+            .liquidGlassSheet(family: family, opaqueContent: true)
             .tint(family.readableTint)
         }
         // 产物角标：对话指纹变化或生成结束时后台收集一次；
@@ -2770,6 +2782,26 @@ final class WebPreviewBudget: @unchecked Sendable {
     }
 }
 
+/// 内嵌网页创建错峰器：打开产物页/对话时多张 HTML 卡会在同一帧
+/// 醒来，同时 new WKWebView + 启动 WebContent 进程，正好撞上转场
+/// 动画导致掉帧。这里给每次创建排一个全局时间槽，按间隔依次创建。
+final class WebPreviewScheduler: @unchecked Sendable {
+    static let shared = WebPreviewScheduler()
+    private let lock = NSLock()
+    private var nextSlot: TimeInterval = 0
+
+    /// 返回本次应等待的秒数：至少等 minimum（转场停稳），
+    /// 且与其它卡至少错开 spacing，但总体等待封顶避免快速滑过列表后越排越久。
+    func reserveDelay(minimum: TimeInterval, spacing: TimeInterval) -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        let now = Date().timeIntervalSinceReferenceDate
+        let maxSlot = now + minimum + spacing * 8
+        let slot = min(max(now + minimum, nextSlot), maxSlot)
+        nextSlot = slot + spacing
+        return max(minimum, slot - now)
+    }
+}
+
 struct DeferredWebPreview: View {
     var html: String = ""
     var url: URL? = nil
@@ -2826,9 +2858,12 @@ struct DeferredWebPreview: View {
                 .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
         }
         .task {
-            // 停稳才创建：滑动中任务被取消，网页进程不白建；
-            // 且要拿到并发名额（最多 3 个活网页），超额等点开
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            // 停稳才创建：滑动/转场中任务被取消，网页进程不白建；
+            // 多张卡按全局时间槽错峰创建，避免同一帧同时拉起多个
+            // WKWebView 卡住主线程；且要拿到并发名额（最多 3 个
+            // 活网页），超额等点开
+            let delay = WebPreviewScheduler.shared.reserveDelay(minimum: 0.45, spacing: 0.16)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled else { return }
             if WebPreviewBudget.shared.acquire(budgetID) {
                 withAnimation(.easeOut(duration: 0.25)) { active = true }
@@ -4897,6 +4932,13 @@ struct ArtifactsView: View {
         // 打开时收集一次；对话指纹变了（新交付/同步合并/删除）自动刷新，
         // 收集在后台线程，不卡打开动画和滚动
         .task(id: store.artifactsFingerprint) {
+            // 首次打开先让 sheet 转场停稳再上卡片：卡片含磨砂+阴影
+            // 和代码/网页预览，紧贴转场同一帧创建会吃掉帧预算。
+            // 已有数据（下拉刷新/切换筛选）不走这段等待。
+            if items == nil {
+                try? await Task.sleep(nanoseconds: 320_000_000)
+                guard !Task.isCancelled else { return }
+            }
             items = await store.artifacts()
             recomputeDerived()
             if let filter, count(of: filter, in: kindCounts) == 0 {
