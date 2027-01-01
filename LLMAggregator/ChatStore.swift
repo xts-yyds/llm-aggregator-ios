@@ -72,8 +72,29 @@ struct ToastEvent: Identifiable, Equatable {
     let text: String
 }
 
+/// 正在生成的那条消息的独立发布通道：流式每批只让生成中的气泡重绘，
+/// 不经过 ChatStore 的 objectWillChange，避免整棵主界面跟着重算。
+@MainActor
+final class StreamingSession: ObservableObject {
+    @Published var text: String = ""
+    private(set) var convID: String = ""
+    private(set) var msgID: String = ""
+
+    func begin(convID: String, msgID: String, initialText: String) {
+        self.convID = convID
+        self.msgID = msgID
+        text = initialText
+    }
+
+    func append(_ delta: String) {
+        text += delta
+    }
+}
+
 @MainActor
 final class ChatStore: ObservableObject {
+    /// 生成中的实时正文（非 @Published，避免触发整页刷新）
+    let liveStream = StreamingSession()
     @Published var conversations: [Conversation] = []
     @Published var selectedConversationID: String?
     @Published var mode: APIMode = .multi
@@ -120,9 +141,29 @@ final class ChatStore: ObservableObject {
 
     init() {
         for f in AIFamily.allCases { providers[f] = ProviderConfig() }
-        loadLocal()
         cloudToken = KeychainStore.load(account: "cloud-token")
         username = UserDefaults.standard.string(forKey: "cloud-username") ?? ""
+        // 启动不阻塞首帧：历史 JSON 在后台线程读盘+解码，完成后再回主线程
+        // 填状态；以前整包同步解码，历史里有长代码/HTML 时冷启动会卡一下。
+        Task { [weak self] in await self?.bootstrap() }
+    }
+
+    private func bootstrap() async {
+        let url = storageURL
+        let state = await Task.detached(priority: .userInitiated) {
+            Self.decodeLocalState(at: url)
+        }.value
+        if let state {
+            conversations = state.conversations
+            selectedConversationID = state.selectedConversationID
+            mode = state.mode
+            selectedFamily = state.selectedFamily
+            single = state.single
+            for (k, v) in state.providers {
+                if let f = AIFamily(rawValue: k) { providers[f] = v }
+            }
+        }
+        applyLocalKeys()
         if backfillMessageFamilies() { persistLocal() }
         // 切换 AI 不换对话：恢复上次那一段原样打开，哪怕当前选中的 AI
         // 和上一句不是同一家，也只在列表末尾提示下一句由谁接手。
@@ -131,7 +172,7 @@ final class ChatStore: ObservableObject {
         }
         if isLoggedIn {
             // 打开 App 自动同步：失败静默退避重试，不弹「同步失败」打扰主人
-            Task { await syncNow(manual: false) }
+            await syncNow(manual: false)
         } else if !username.isEmpty {
             // 有账号名却读不到 token（重装/换签名丢了 Keychain）：明确提示重新登录
             syncStatus = "登录已失效，请重新登录"
@@ -650,6 +691,9 @@ final class ChatStore: ObservableObject {
         isSending = false
         // generatingID/generationStartedAt 留给 generate 收尾清：
         // 已用时先无缝变成这条回复的总耗时，不闪没
+        if !liveStream.msgID.isEmpty {
+            commitLiveStream(convID: liveStream.convID, msgID: liveStream.msgID)
+        }
         persistAndPush()
     }
 
@@ -729,6 +773,8 @@ final class ChatStore: ObservableObject {
         // 实际强度定死写进这条消息随它保存同步，生成中气泡就明显显示；
         // 参数被拒降级时回调改记为默认，旧回复不被切换 AI/模型串改
         setMessageThinkingEffort(effortBox.value, convID: convID, msgID: assistantID)
+        liveStream.begin(convID: convID, msgID: assistantID,
+                         initialText: priorMessage?.content ?? "")
         generatingID = assistantID
         // 计时从真正开始生成算（含自动续写各轮、思考等待），界面实时显示
         let startedAt = Date()
@@ -794,9 +840,21 @@ final class ChatStore: ObservableObject {
             conversations[i].messages[j].durationSeconds =
                 (conversations[i].messages[j].durationSeconds ?? 0) + elapsed
         }
+        commitLiveStream(convID: convID, msgID: assistantID)
         setPartial(false, convID: convID, msgID: assistantID)
         if let i = conversations.firstIndex(where: { $0.id == convID }) {
             conversations[i].updatedAt = nowMs()
+        }
+    }
+
+    /// 生成结束/中断时把实时正文一次性写回消息，之后才触发 ChatStore 发布。
+    private func commitLiveStream(convID: String, msgID: String) {
+        guard liveStream.convID == convID, liveStream.msgID == msgID else { return }
+        guard let i = conversations.firstIndex(where: { $0.id == convID }),
+              let j = conversations[i].messages.firstIndex(where: { $0.id == msgID })
+        else { return }
+        if conversations[i].messages[j].content != liveStream.text {
+            conversations[i].messages[j].content = liveStream.text
         }
     }
 
@@ -840,21 +898,16 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// 流式落批下标缓存：每批（最快 40ms）不再全表扫对话+消息找位置
-    private var deltaIndexCache: (convID: String, msgID: String, i: Int, j: Int)? = nil
     private func applyDeltaBatch(_ batch: (convID: String, msgID: String, text: String)) {
-        if let c = deltaIndexCache, c.convID == batch.convID, c.msgID == batch.msgID,
-           conversations.indices.contains(c.i),
-           conversations[c.i].id == batch.convID,
-           conversations[c.i].messages.indices.contains(c.j),
-           conversations[c.i].messages[c.j].id == batch.msgID {
-            conversations[c.i].messages[c.j].content += batch.text
+        // 生成中的正文只进 liveStream：只让生成中的气泡重绘，不再把整个
+        // @Published conversations 改一遍，主界面不用每 40ms 整页重算。
+        if liveStream.convID == batch.convID, liveStream.msgID == batch.msgID {
+            liveStream.append(batch.text)
             return
         }
         guard let i = conversations.firstIndex(where: { $0.id == batch.convID }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == batch.msgID })
         else { return }
-        deltaIndexCache = (batch.convID, batch.msgID, i, j)
         conversations[i].messages[j].content += batch.text
     }
 
@@ -863,9 +916,11 @@ final class ChatStore: ObservableObject {
         applyDeltaBatch(batch)
     }
     private func messageContent(convID: String, msgID: String) -> String {
-        conversations.first { $0.id == convID }?.messages.first { $0.id == msgID }?.content ?? ""
+        if liveStream.convID == convID, liveStream.msgID == msgID { return liveStream.text }
+        return conversations.first { $0.id == convID }?.messages.first { $0.id == msgID }?.content ?? ""
     }
     private func setMessageContent(_ text: String, convID: String, msgID: String) {
+        if liveStream.convID == convID, liveStream.msgID == msgID { liveStream.text = text }
         guard let i = conversations.firstIndex(where: { $0.id == convID }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == msgID }) else { return }
         conversations[i].messages[j].content = text
@@ -1492,18 +1547,14 @@ final class ChatStore: ObservableObject {
         schedulePush()
     }
 
-    private func loadLocal() {
-        if let data = try? Data(contentsOf: storageURL),
-           let state = try? JSONDecoder().decode(LocalState.self, from: data) {
-            conversations = state.conversations
-            selectedConversationID = state.selectedConversationID
-            mode = state.mode
-            selectedFamily = state.selectedFamily
-            single = state.single
-            for (k, v) in state.providers {
-                if let f = AIFamily(rawValue: k) { providers[f] = v }
-            }
-        }
+    nonisolated private static func decodeLocalState(at url: URL) -> LocalState? {
+        guard let data = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(LocalState.self, from: data)
+        else { return nil }
+        return state
+    }
+
+    private func applyLocalKeys() {
         for f in AIFamily.allCases {
             var p = providers[f] ?? ProviderConfig()
             p.apiKey = KeychainStore.load(account: "api-key-\(f.rawValue)")

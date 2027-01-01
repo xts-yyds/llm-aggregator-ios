@@ -24,12 +24,15 @@ enum APIError: LocalizedError {
 /// 防重复扣费：401/429/超时不重试；200 但没解析到文本不换格式重发；
 /// 只有 400/404/405/422 等明确未生成的格式错误才换 Anthropic 格式。
 struct APIClient {
-    private var session: URLSession {
+    /// 全 App 共用一个会话：复用连接（含流式 SSE），避免每次请求新建
+    /// URLSession/配置带来的握手开销和内存抖动。
+    private static let sharedSession: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 180        // 连续 180 秒一个字都不出才断
         cfg.timeoutIntervalForResource = 7200      // 总时长接近不限制
         return URLSession(configuration: cfg)
-    }
+    }()
+    private var session: URLSession { Self.sharedSession }
 
     static func cleanKey(_ raw: String) -> String {
         var key = raw.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -797,7 +797,11 @@ struct ContentView: View {
                             MessageRow(message: message,
                                        generationStartedAt: message.id == store.generatingID
                                            ? store.generationStartedAt : nil,
-                                       codeAutoFollow: followBottom)
+                                       codeAutoFollow: followBottom,
+                                       liveStream: store.liveStream,
+                                       onStreamGrow: message.id == store.generatingID
+                                           ? { newCount in handleStreamGrowth(newCount, proxy: proxy) }
+                                           : nil)
                                 .equatable()
                                 .id(message.id)
                         }
@@ -807,8 +811,10 @@ struct ContentView: View {
                             handoverDivider(pending, pending: true)
                                 .id("handover-pending")
                         }
-                        if store.isSending, messages.last?.content.isEmpty == true {
-                            typingRow.id("typing")
+                        if store.isSending, store.generatingID != nil {
+                            TypingIndicatorRow(session: store.liveStream,
+                                               family: messages.last?.resolvedFamily)
+                                .id("typing")
                         }
                         if let continueID = store.continueMessageID, !store.isSending,
                            messages.contains(where: { $0.id == continueID }) {
@@ -909,18 +915,7 @@ struct ContentView: View {
                 if followBottom { scrollToBottom(proxy) }
             }
             .onChange(of: messages.last?.content.utf8.count ?? 0) { _, newCount in
-                // 跟随底部主要靠 defaultScrollAnchor(.bottom) 由系统
-                // 在布局时钉住（见下方），不再每批刷新都 scrollTo
-                // 强制整表布局；这里只做低频纠偏：内容涨了 600 字节
-                // 或距上次纠偏超过 150ms 才补滚一次。
-                guard store.isSending, followBottom else { return }
-                let now = Date()
-                if newCount - lastFollowScrollCount >= 600
-                    || now.timeIntervalSince(lastFollowScrollAt) > 0.15 {
-                    lastFollowScrollCount = newCount
-                    lastFollowScrollAt = now
-                    scrollToBottom(proxy, animated: false)
-                }
+                handleStreamGrowth(newCount, proxy: proxy)
             }
             .onChange(of: store.selectedConversationID) { _, _ in
                 // 换一段对话从底部看起
@@ -1001,6 +996,20 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityLabel(text)
+    }
+
+    /// 流式正文增长的滚动纠偏（由 LiveMessageContent 回调，主界面不随每批重算）：
+    /// 跟随底部主要靠 defaultScrollAnchor(.bottom)，这里只在内容涨了 600 字节
+    /// 或距上次纠偏超过 150ms 时低频补滚一次。
+    private func handleStreamGrowth(_ newCount: Int, proxy: ScrollViewProxy) {
+        guard store.isSending, followBottom else { return }
+        let now = Date()
+        if newCount - lastFollowScrollCount >= 600
+            || now.timeIntervalSince(lastFollowScrollAt) > 0.15 {
+            lastFollowScrollCount = newCount
+            lastFollowScrollAt = now
+            scrollToBottom(proxy, animated: false)
+        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -1300,6 +1309,10 @@ struct MessageRow: View, Equatable {
     var generationStartedAt: Date? = nil
     /// 聊天列表是否在跟随底部（代码区内部跟随与之同步）
     var codeAutoFollow: Bool = true
+    /// 生成中实时正文的独立发布通道（只让当前气泡重绘，不刷新整页）
+    var liveStream: StreamingSession? = nil
+    /// 流式正文增长回调（用于节流跟随滚动，不经过主界面重算）
+    var onStreamGrow: ((Int) -> Void)? = nil
 
     /// 固定身份：只认这条消息自己的 family，缺了只按它自己的 model 推断；
     /// 都没有为 nil（通用 AI 显示）。切换当前 AI/模型、刷新、重开对话都不变。
@@ -1368,7 +1381,13 @@ struct MessageRow: View, Equatable {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Group {
-                        if message.content.isEmpty {
+                        if generationStartedAt != nil, let liveStream {
+                            // 生成中由独立观察盒驱动正文刷新，父视图不跟着每批重算
+                            LiveMessageContent(session: liveStream,
+                                               family: family,
+                                               codeAutoFollow: codeAutoFollow,
+                                               onGrow: onStreamGrow)
+                        } else if message.content.isEmpty {
                             ProgressView().controlSize(.small)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 4)
@@ -1529,6 +1548,50 @@ final class RichSegmentCache {
         if entries.count > 80 { entries.removeAll(keepingCapacity: true) }
         entries[messageID] = (text, parsed)
         return parsed
+    }
+}
+
+/// 生成中的实时正文：只观察 StreamingSession，流式每批仅重绘本气泡。
+struct LiveMessageContent: View {
+    @ObservedObject var session: StreamingSession
+    let family: AIFamily?
+    let codeAutoFollow: Bool
+    var onGrow: ((Int) -> Void)? = nil
+
+    var body: some View {
+        Group {
+            if session.text.isEmpty {
+                ProgressView().controlSize(.small)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+            } else {
+                RichContentView(text: session.text, family: family,
+                                messageID: session.msgID,
+                                codeAutoFollow: codeAutoFollow)
+            }
+        }
+        .onChange(of: session.text.utf8.count) { _, newCount in
+            onGrow?(newCount)
+        }
+    }
+}
+
+/// 等待首字的占位行：独立观察 liveStream，首字到达自动消失，
+/// 不需要整个主界面跟着流式发布刷新。
+struct TypingIndicatorRow: View {
+    @ObservedObject var session: StreamingSession
+    let family: AIFamily?
+
+    var body: some View {
+        if session.text.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                MessageFamilyAvatar(family: family, size: 30)
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.top, 6)
+                Spacer()
+            }
+        }
     }
 }
 
@@ -1959,12 +2022,15 @@ struct ZoomableRemoteImage: UIViewRepresentable {
         scrollView.addGestureRecognizer(doubleTap)
 
         context.coordinator.loadTask = URLSession.shared.dataTask(with: url) { data, _, _ in
+            // 大图解码（最多 4096px）在后台线程做，不能塞进 main.async：
+            // 以前在主线程解码，点开大图会明显卡一下。
+            let image = data.flatMap {
+                RemoteImageCache.downsampled(data: $0, maxPixel: 4096)
+            }
             DispatchQueue.main.async {
                 spinner.stopAnimating()
                 spinner.removeFromSuperview()
-                // 全屏捏合需要清晰，但几千万像素原图整张解码会卡；
-                // 上限 4096px 足够放大看清，解码走缩略图通道
-                if let data, let image = RemoteImageCache.downsampled(data: data, maxPixel: 4096) {
+                if let image {
                     imageView.image = image
                     imageView.frame = scrollView.bounds
                     scrollView.contentSize = scrollView.bounds.size
