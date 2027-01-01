@@ -172,7 +172,10 @@ extension View {
 /// 主界面氛围底：系统底色 + 家族色极光渐变 + 两团静态光晕（径向渐变，
 /// 无无限动画、无大半径 blur 滤镜；图层静态合成，滚动时不逐帧重绘）。
 /// 只作背景氛围，气泡本身够实，不影响文字可读性；切换 AI 氛围色随之变。
-struct AmbientBackground: View {
+struct AmbientBackground: View, Equatable {
+    static func == (a: AmbientBackground, b: AmbientBackground) -> Bool {
+        a.family == b.family
+    }
     let family: AIFamily
     @Environment(\.colorScheme) private var colorScheme
     var body: some View {
@@ -550,11 +553,15 @@ struct ContentView: View {
     /// 接手分隔表缓存：只在消息条数/对话变化时重算，流式每批刷新
     /// 不再把整段对话的身份判定跑一遍
     @State private var handoverCache: [String: AIFamily] = [:]
+    /// 流式跟随纠偏节流（见 onChange content）：上次纠偏时的
+    /// 末条消息字节数与时刻
+    @State private var lastFollowScrollCount = 0
+    @State private var lastFollowScrollAt = Date.distantPast
 
     var body: some View {
         NavigationStack {
             ZStack {
-                AmbientBackground(family: store.selectedFamily)
+                AmbientBackground(family: store.selectedFamily).equatable()
                 VStack(spacing: 0) {
                     if store.mode == .multi {
                         FamilyStripView(
@@ -563,8 +570,10 @@ struct ContentView: View {
                                 store.providers[$0]?.isConfigured == true
                             }),
                             onSelect: { store.selectFamily($0) },
+                            // 长按只弹那家的 API 填写页，绝不切换当前 AI：
+                            // 以前这里先 selectFamily 再弹 sheet，长按哪家
+                            // 就被切到哪家（主人 2027-01-01 反馈），已去掉。
                             onLongPress: { family in
-                                store.selectFamily(family)
                                 providerEditFamily = family
                             })
                         .equatable()
@@ -746,10 +755,17 @@ struct ContentView: View {
                             .frame(height: 1)
                             .id("chat-bottom")
                             .background {
-                                GeometryReader { geo in
-                                    Color.clear.preference(
-                                        key: BottomSentinelKey.self,
-                                        value: geo.frame(in: .named("chatScroll")).minY)
+                                // 只在需要判定「滑回底部」时才挂哨兵
+                                // PreferenceKey：生成中、或主人已上滑
+                                // 停跟随时。平时挂着会在滚动每一帧
+                                // 往上冒泡几何变化、触发偏好传播，
+                                // 是闲时滚动掉帧的代码项之一。
+                                if store.isSending || !followBottom {
+                                    GeometryReader { geo in
+                                        Color.clear.preference(
+                                            key: BottomSentinelKey.self,
+                                            value: geo.frame(in: .named("chatScroll")).minY)
+                                    }
                                 }
                             }
                     }
@@ -758,6 +774,9 @@ struct ContentView: View {
                 }
             }
             .coordinateSpace(name: "chatScroll")
+            // 内容变高时系统自动保持底部锚定（主人上滑离开底部后
+            // 不再钉住、滑回底部恢复），流式跟随不靠每帧 scrollTo
+            .defaultScrollAnchor(.bottom)
             .background {
                 GeometryReader { geo in
                     Color.clear.preference(key: ScrollViewportKey.self,
@@ -789,7 +808,10 @@ struct ContentView: View {
                 }
             }
             .onPreferenceChange(BottomSentinelKey.self) { minY in
-                guard scrollViewportHeight > 0 else { return }
+                // 哨兵未挂载时偏好值回落默认 0，不许误判成「已滑回
+                // 底部」把跟随打开（生成结束时主人正上滑看历史）
+                guard store.isSending || !followBottom,
+                      scrollViewportHeight > 0 else { return }
                 // 哨兵进入可视区底部 120pt 内 = 已滑回底部附近，恢复跟随。
                 // 注意这里只负责「打开」：内容变长把哨兵顶远不会关掉跟随，
                 // 关掉只认主人上滑手势，避免流式增长误判成离开底部。
@@ -808,8 +830,17 @@ struct ContentView: View {
                 if messages.last?.role == .user { followBottom = true }
                 if followBottom { scrollToBottom(proxy) }
             }
-            .onChange(of: messages.last?.content.count ?? 0) { _, _ in
-                if store.isSending, followBottom {
+            .onChange(of: messages.last?.content.utf8.count ?? 0) { _, newCount in
+                // 跟随底部主要靠 defaultScrollAnchor(.bottom) 由系统
+                // 在布局时钉住（见下方），不再每批刷新都 scrollTo
+                // 强制整表布局；这里只做低频纠偏：内容涨了 600 字节
+                // 或距上次纠偏超过 150ms 才补滚一次。
+                guard store.isSending, followBottom else { return }
+                let now = Date()
+                if newCount - lastFollowScrollCount >= 600
+                    || now.timeIntervalSince(lastFollowScrollAt) > 0.15 {
+                    lastFollowScrollCount = newCount
+                    lastFollowScrollAt = now
                     scrollToBottom(proxy, animated: false)
                 }
             }
@@ -966,8 +997,6 @@ struct FamilyStripView: View, Equatable {
     let configuredFamilies: Set<AIFamily>
     let onSelect: (AIFamily) -> Void
     let onLongPress: (AIFamily) -> Void
-    /// 长按刚触发时吞掉紧随其后的点按，避免长按完又切一次家
-    @State private var suppressTapUntil = Date.distantPast
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -996,29 +1025,29 @@ struct FamilyStripView: View, Equatable {
     private func familyChip(_ family: AIFamily) -> some View {
         let selected = family == selectedFamily
         let configured = configuredFamilies.contains(family)
-        return Button {
-            // 长按刚打开设置 sheet 时，松手的那一下点按不许再切家
-            guard Date() >= suppressTapUntil else { return }
-            onSelect(family)
-        } label: {
-            VStack(spacing: 4) {
-                ZStack(alignment: .bottomTrailing) {
-                    FamilyAvatar(family: family, size: 40)
-                        .overlay {
-                            Circle().strokeBorder(
-                                selected ? family.readableTint : Color.clear, lineWidth: 2)
-                        }
-                    if configured {
-                        Circle().fill(.green)
-                            .frame(width: 10, height: 10)
-                            .overlay(Circle().strokeBorder(LiquidGlass.solidStrong, lineWidth: 2))
+        // 短按切换 / 长按只弹填写页：两个手势互斥（exclusively），
+        // 长按一旦成立点按就被取消，松手不会补触发切换；以前是
+        // Button + simultaneousGesture 长按并行触发，靠时间戳吞点按，
+        // 时序一变就漏。拖动超过 12pt 长按与点按都取消（横滑头像条
+        // 不误触）。不用 Button 是因为 Button 的点按无法与长按互斥。
+        return VStack(spacing: 4) {
+            ZStack(alignment: .bottomTrailing) {
+                FamilyAvatar(family: family, size: 40)
+                    .overlay {
+                        Circle().strokeBorder(
+                            selected ? family.readableTint : Color.clear, lineWidth: 2)
                     }
+                if configured {
+                    Circle().fill(.green)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().strokeBorder(LiquidGlass.solidStrong, lineWidth: 2))
                 }
-                Text(family.nickname)
-                    .font(.app(.caption, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? family.readableTint : .secondary)
-                    .lineLimit(1)
             }
+            Text(family.nickname)
+                .font(.app(.caption, weight: selected ? .semibold : .regular))
+                .foregroundStyle(selected ? family.readableTint : .secondary)
+                .lineLimit(1)
+        }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
             .frame(minWidth: 60, minHeight: 44)
@@ -1038,20 +1067,16 @@ struct FamilyStripView: View, Equatable {
                         .strokeBorder(family.readableTint.opacity(0.55), lineWidth: 1)
                 }
             }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // 长按直接弹这家的 API 设置 sheet，一步到位（不再弹菜单/设置页）
-        .simultaneousGesture(
-            LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                suppressTapUntil = Date().addingTimeInterval(0.8)
-                onLongPress(family)
-            })
+        .contentShape(Rectangle())
+        .gesture(
+            LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+                .onEnded { _ in onLongPress(family) }
+                .exclusively(before: TapGesture().onEnded { onSelect(family) }))
         .accessibilityLabel("\(family.nickname) \(family.originalName)")
         .accessibilityAction(named: "设置\(family.nickname)的 API") {
             onLongPress(family)
         }
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : [.isButton])
     }
 }
 
@@ -1175,8 +1200,12 @@ struct MessageRow: View, Equatable {
     /// 每批流式刷新都把每条历史消息的长代码全文比一遍，历史越长越卡。
     /// 正文变化必伴随长度变化（流式追加/续写/错误替换），其余字段逐个比。
     static func == (a: MessageRow, b: MessageRow) -> Bool {
+        // utf8.count 是 O(1)（存储的字节数）；content.count 要逐字
+        // 走一遍字素簇分割，长代码每批刷新都全文扫一遍，是代码层
+        // 掉帧项。字节数变化与正文变化一一对应（追加/替换都变）。
         a.message.id == b.message.id
-            && a.message.content.count == b.message.content.count
+            && a.message.content.utf8.count == b.message.content.utf8.count
+            && a.message.isSystemNotice == b.message.isSystemNotice
             && a.message.role == b.message.role
             && a.message.family == b.message.family
             && a.message.model == b.message.model
@@ -1370,8 +1399,12 @@ final class RichSegmentCache {
         defer { lock.unlock() }
         if let entry = entries[messageID] {
             if entry.text == text { return entry.segments }
-            if text.hasPrefix(entry.text), !entry.segments.isEmpty {
-                let delta = String(text.dropFirst(entry.text.count))
+            if text.utf8.count > entry.text.utf8.count,
+               text.hasPrefix(entry.text), !entry.segments.isEmpty {
+                // 按字节切尾巴：dropFirst(entry.text.count) 要先逐字
+                // 数完整份正文再逐字跳过，长交付每批刷新扫两遍全文
+                let delta = String(decoding: text.utf8.dropFirst(entry.text.utf8.count),
+                                   as: UTF8.self)
                 let needsReparse = delta.contains("```") || delta.contains("~~~")
                     || delta.range(of: "</html>", options: .caseInsensitive) != nil
                     || delta.range(of: "<html", options: .caseInsensitive) != nil
@@ -1460,9 +1493,11 @@ final class URLIncrementalBox {
                 Range($0.range, in: value).flatMap { URL(string: String(value[$0])) }
             }
         }
-        if !cachedText.isEmpty, text.hasPrefix(cachedText) {
+        if !cachedText.isEmpty, text.utf8.count > cachedText.utf8.count,
+           text.hasPrefix(cachedText) {
             let overlap = String(cachedText.suffix(256))
-            let delta = String(text.dropFirst(cachedText.count))
+            let delta = String(decoding: text.utf8.dropFirst(cachedText.utf8.count),
+                               as: UTF8.self)
             var merged = cachedURLs
             for url in scan(overlap + delta)
             where !merged.contains(where: { $0.absoluteString == url.absoluteString }) {
@@ -2093,7 +2128,9 @@ struct CodeBlockView: View {
 
             Divider()
 
-            if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // 只查有没有非空白字符：trimmingCharacters 每批刷新都
+            // 把整份代码复制一遍再判空，长交付纯浪费
+            if code.first(where: { !$0.isWhitespace }) == nil {
                 Text("代码还没生成完，点「继续输出」接着写")
                     .font(.app(.footnote))
                     .foregroundStyle(.secondary)
@@ -2111,7 +2148,7 @@ struct CodeBlockView: View {
                 // （只剩一个空对话框），UITextView 不会，第一份和第二份一样显示。
                 // 跟随生成时上屏全文增量追加；不跟随的超长代码只上屏
                 // 开头 16000 字预览，历史滚动不整份排版，复制/全屏仍是全文。
-                CodeTextView(code: autoFollow || code.count <= 16000
+                CodeTextView(code: autoFollow || code.utf8.count <= 16000
                                  ? code : String(code.prefix(16000)),
                              autoFollow: autoFollow, initialFollow: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2152,14 +2189,19 @@ final class CodeMetricsCache {
     private var cachedTitle: String? = nil
     private var titleHeadCount = -1
     private var cachedIsHTML: Bool? = nil
+    private var cachedHTMLHead = ""
     private var completeCheckedCount = -1
     private var cachedComplete = false
 
     func lineCount(code: String) -> Int {
-        if code == countedText { return lines }
-        if !countedText.isEmpty, code.hasPrefix(countedText) {
-            let delta = code.dropFirst(countedText.count)
-            lines += delta.utf8.lazy.filter { $0 == 10 }.count
+        if code.utf8.count == countedText.utf8.count, code == countedText {
+            return lines
+        }
+        if !countedText.isEmpty, code.utf8.count > countedText.utf8.count,
+           code.hasPrefix(countedText) {
+            // 按字节取新增尾巴数换行，不逐字 count/dropFirst 全文
+            lines += code.utf8.dropFirst(countedText.utf8.count)
+                .lazy.filter { $0 == 10 }.count
         } else {
             lines = code.isEmpty ? 0
                 : code.utf8.lazy.filter { $0 == 10 }.count + 1
@@ -2170,13 +2212,13 @@ final class CodeMetricsCache {
 
     func title(lang: String, code: String) -> String {
         // 标题只看头部 6000 字：头部够长后标题定死，不再每帧正则
-        if let cachedTitle, code.count >= 6000, titleHeadCount >= 6000 {
+        if let cachedTitle, code.utf8.count >= 6000, titleHeadCount >= 6000 {
             return cachedTitle
         }
-        if let cachedTitle, titleHeadCount == code.count { return cachedTitle }
+        if let cachedTitle, titleHeadCount == code.utf8.count { return cachedTitle }
         let value = deliveryTitle(lang: lang, code: code)
         cachedTitle = value
-        titleHeadCount = code.count
+        titleHeadCount = code.utf8.count
         return value
     }
 
@@ -2186,16 +2228,23 @@ final class CodeMetricsCache {
             cachedIsHTML = true
             return true
         }
-        let head = code.prefix(1024).lowercased()
-        let value = head.contains("<html") || head.contains("<!doctype html")
+        // 非 HTML 以前每批刷新都把头部 1024 字 lowercased 重扫；
+        // 头部没变就用缓存（流式追加只长尾巴，头部定死）
+        let head = String(code.prefix(1024))
+        if cachedIsHTML != nil, head == cachedHTMLHead {
+            return cachedIsHTML ?? false
+        }
+        let lowered = head.lowercased()
+        let value = lowered.contains("<html") || lowered.contains("<!doctype html")
         cachedIsHTML = value
+        cachedHTMLHead = head
         return value
     }
 
     func isCompleteHTML(code: String) -> Bool {
         if cachedComplete { return true }
-        if completeCheckedCount == code.count { return cachedComplete }
-        completeCheckedCount = code.count
+        if completeCheckedCount == code.utf8.count { return cachedComplete }
+        completeCheckedCount = code.utf8.count
         // </html> 在尾部：只扫最后一段，不全文搜索
         cachedComplete = code.suffix(4096)
             .range(of: "</html>", options: .caseInsensitive) != nil
@@ -2261,10 +2310,12 @@ struct CodeTextView: UIViewRepresentable {
         // 先记下更新前的状态：贴底跟随还是停在主人看的位置
         let shouldFollow = autoFollow && context.coordinator.followBottom
         let offset = view.contentOffset
-        if !old.isEmpty, code.hasPrefix(old) {
+        if !old.isEmpty, code.utf8.count > old.utf8.count, code.hasPrefix(old) {
             // 流式增量：只追加新到的一截。以前每 80ms 整份重设 text
-            // 再 ensureLayout 全文，长代码越写越卡、帧率直接崩
-            let suffix = String(code.dropFirst(old.count))
+            // 再 ensureLayout 全文，长代码越写越卡、帧率直接崩。
+            // 尾巴按字节切，不逐字 count/dropFirst 全文。
+            let suffix = String(decoding: code.utf8.dropFirst(old.utf8.count),
+                                as: UTF8.self)
             view.textStorage.append(NSAttributedString(
                 string: suffix,
                 attributes: [.font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular),
@@ -2384,16 +2435,25 @@ struct HTMLPreviewView: View {
             WebView(html: html, url: url)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        // 不忽略底部安全区：网页区止于 Home 指示条上方，交付页
+        // fixed 底栏/100vh 画布底部完整露出、不被指示条压住；
+        // 安全区由系统底色填充。以前 ignoresSafeArea(.bottom)
+        // 让网页伸到物理底边，底部内容被指示条遮挡看着像截断。
         .background(Color(.systemBackground))
-        .ignoresSafeArea(edges: .bottom)
     }
 }
 
 /// 卡片/气泡内嵌网页预览：延迟创建 + 离屏释放。
 /// 快速滑动时卡片一闪而过不创建 WKWebView（创建网页进程是最贵的
 /// 掉帧源之一）；停稳约 220ms 才创建，滑出屏幕立即释放回池子。
-/// 占位与预览同高，创建前后不跳版式。内嵌关网页自身滚动让列表能滑，
-/// 全屏打开恢复滚动 + 捏合放大；动画和点击不受影响。
+/// 占位与预览同高，创建前后不跳版式。
+/// 内嵌预览可滚动、可捏合放大、可操作（2027-01-01 主人反馈
+/// 「HTML 显示直接不完整」）：以前关了网页自身滚动，长页面/
+/// 100vh 画布在 340pt 预览框里底部被截死、看不到也滑不动。
+/// 现在预览框就是网页视口：fixed 顶栏贴框顶完整露出，长内容
+/// 在框内滚动到底，捏合可放大。代价是手指落在预览上时先滚
+/// 网页而不是外层列表——从标题栏/卡片边缘仍可滑列表，全屏
+/// 打开则是完整视口。
 struct DeferredWebPreview: View {
     var html: String = ""
     var url: URL? = nil
@@ -2402,7 +2462,7 @@ struct DeferredWebPreview: View {
     @State private var active = false
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .fill(.regularMaterial)
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -2416,7 +2476,8 @@ struct DeferredWebPreview: View {
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
             if active {
-                WebView(html: html, url: url, scrollEnabled: false)
+                WebView(html: html, url: url, scrollEnabled: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
             } else {
                 VStack(spacing: 10) {
@@ -2475,8 +2536,8 @@ struct WebView: UIViewRepresentable {
     var html: String = ""
     /// 网页链接产物直接加载这个地址（与 html 二选一，url 优先）
     var url: URL? = nil
-    /// 产物页/气泡卡片内嵌预览关掉网页自身滚动，让列表能正常滑；
-    /// 全屏打开时开启，捏合放大/页面滚动都恢复。动画和点击不受影响。
+    /// 网页自身滚动+捏合：气泡/产物卡内嵌与全屏都开启，保证三处
+    /// HTML 完整可达（长页面框内滚到底、fixed 栏不截断）。
     var scrollEnabled: Bool = true
 
     final class Coordinator: NSObject, WKNavigationDelegate {
@@ -2484,52 +2545,116 @@ struct WebView: UIViewRepresentable {
         var scrollEnabled = true
         private var pendingHTML: String? = nil
         private var pendingURL: URL? = nil
-        private var loadedHTML: String? = nil
-        private var loadedURL: URL? = nil
+        private var pendingKey = ""
+        private var loadedKey: String? = nil
         private var boundsSize: CGSize = .zero
+        private var loadedSize: CGSize = .zero
         private var lastResizeSize: CGSize = .zero
+        private var loadWorkItem: DispatchWorkItem? = nil
 
-        /// 记录待加载内容；尺寸还没定（转场动画/刚进列表 bounds 为零
-        /// 或很小）时先不加载——交付页常在初始化时按 innerWidth/
-        /// innerHeight 一次性定画布/棋盘尺寸，在错误尺寸下加载就会
-        /// 只剩一个方块、顶部 HUD 被裁。等真实尺寸到了再加载。
+        /// 内容指纹：字节数 + 头尾各 64 字。判重不逐字比整份 HTML
+        /// （updateUIView 每批刷新都调用，全文比较是代码层浪费）。
+        private static func contentKey(html: String, url: URL?) -> String {
+            if let url { return "url:\(url.absoluteString)" }
+            return "html:\(html.utf8.count)|\(html.prefix(64))|\(html.suffix(64))"
+        }
+
+        /// 记录待加载内容。尺寸稳定才加载（2027-01-01 修复
+        /// 「HTML 显示不完整」）：以前 bounds 一超过 40pt 就加载，
+        /// 全屏转场/列表进场动画中途的中间尺寸（比如高度还在
+        /// 长）就把页面定版了，交付页按当时 innerWidth/innerHeight
+        /// 一次性定画布/棋盘，之后只补发 resize、不听 resize 的
+        /// 页面就一直裁着。现在等 bounds 停稳 120ms 才真正加载，
+        /// 页面第一次排版就是最终视口尺寸。
         func requestLoad(html: String, url: URL?) {
+            let key = Self.contentKey(html: html, url: url)
+            if key == pendingKey || key == loadedKey {
+                // 内容没变：不重载、不重置稳定计时，动画/操作不打断。
+                // 但若还没加载且计时被尺寸变化取消过，补安排一次。
+                if loadedKey == nil, loadWorkItem == nil { scheduleLoad() }
+                return
+            }
             pendingHTML = html
             pendingURL = url
-            tryLoad()
+            pendingKey = key
+            scheduleLoad()
         }
 
         func boundsChanged(_ size: CGSize) {
+            let changed = abs(size.width - boundsSize.width) > 0.5
+                || abs(size.height - boundsSize.height) > 0.5
             boundsSize = size
-            if loadedHTML == nil, loadedURL == nil {
-                tryLoad()
+            guard changed else { return }
+            if loadedKey == nil {
+                // 还没加载：尺寸还在变就推迟，停稳了才加载
+                scheduleLoad()
                 return
             }
-            // 尺寸大变（转场结束/旋转/卡片展开）：通知页面 resize，
-            // 让按窗口尺寸排版的画布/HUD 重新适配，不停留在旧尺寸
+            // 已加载后尺寸大变：先通知页面 resize 重新适配
             if abs(size.width - lastResizeSize.width) > 24
                 || abs(size.height - lastResizeSize.height) > 24 {
                 lastResizeSize = size
                 dispatchResize()
             }
+            // 停稳后若视口与加载时差了四成以上（旋转/展开），
+            // 只靠 resize 救不回按窗口一次性定版的画布，按新
+            // 尺寸重载一次；小变化不重载，不丢页面状态。
+            scheduleSettledReloadCheck()
+        }
+
+        private func scheduleLoad() {
+            loadWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                self?.loadWorkItem = nil
+                self?.tryLoad()
+            }
+            loadWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: item)
+        }
+
+        private func scheduleSettledReloadCheck() {
+            loadWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.loadWorkItem = nil
+                guard self.loadedSize.width > 40, self.loadedSize.height > 40,
+                      self.boundsSize.width > 40, self.boundsSize.height > 40
+                else { return }
+                let widthRatio = self.boundsSize.width / self.loadedSize.width
+                let heightRatio = self.boundsSize.height / self.loadedSize.height
+                if widthRatio < 0.6 || widthRatio > 1.4
+                    || heightRatio < 0.6 || heightRatio > 1.4 {
+                    self.loadedKey = nil
+                    self.tryLoad()
+                } else {
+                    self.dispatchResize()
+                }
+            }
+            loadWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
         }
 
         private func tryLoad() {
             guard let webView,
                   boundsSize.width > 40, boundsSize.height > 40 else { return }
             if let pendingURL {
-                if loadedURL == pendingURL { return }
-                loadedURL = pendingURL
-                loadedHTML = nil
+                if loadedKey == pendingKey { return }
+                loadedKey = pendingKey
+                loadedSize = boundsSize
                 lastResizeSize = boundsSize
                 webView.load(URLRequest(url: pendingURL))
                 return
             }
-            guard let pendingHTML, loadedHTML != pendingHTML else { return }
-            loadedHTML = pendingHTML
-            loadedURL = nil
+            guard let pendingHTML, loadedKey != pendingKey else { return }
+            loadedKey = pendingKey
+            loadedSize = boundsSize
             lastResizeSize = boundsSize
             webView.loadHTMLString(WebView.zoomableHTML(pendingHTML), baseURL: nil)
+        }
+
+        func cancelPendingLoad() {
+            loadWorkItem?.cancel()
+            loadWorkItem = nil
         }
 
         func dispatchResize() {
@@ -2538,15 +2663,38 @@ struct WebView: UIViewRepresentable {
                 completionHandler: nil)
         }
 
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            // 页面加载后 WKWebView 会按 viewport 重置缩放范围，再放开一次，
-            // 保证双指捏合能放大/缩小（不影响页面动画和操作）
+        private func reveal(_ webView: WKWebView) {
             WebView.applyZoomScales(webView, scrollEnabled: scrollEnabled)
             WebView.zeroInsets(webView)
-            dispatchResize()
             if webView.alpha < 1 {
                 UIView.animate(withDuration: 0.25) { webView.alpha = 1 }
             }
+        }
+
+        /// 首帧已提交就露出：以前等 didFinish 才淡入，重页面/长
+        /// 页面加载没完之前整块空白，看着像显示不完整。
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            reveal(webView)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // 页面加载后 WKWebView 会按 viewport 重置缩放范围，再放开一次，
+            // 保证双指捏合能放大/缩小（不影响页面动画和操作）
+            reveal(webView)
+            dispatchResize()
+        }
+
+        /// 加载失败也必须露出（错误页/已渲染部分），绝不因为
+        /// 复用池的 alpha=0 一直空白。
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!,
+                     withError error: Error) {
+            reveal(webView)
+        }
+
+        func webView(_ webView: WKWebView,
+                     didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
+            reveal(webView)
         }
     }
 
@@ -2568,6 +2716,15 @@ struct WebView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
+    /// 容器没有固有尺寸：明确按 SwiftUI 给的提案尺寸填满。
+    /// 以前靠默认行为，ZStack/VStack 里提案不明确时容器可能
+    /// 拿到偏小尺寸，网页视口跟着变小、内容被裁。
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: ContainerView,
+                      context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 320,
+               height: proposal.height ?? 340)
+    }
 
     static func applyZoomScales(_ view: WKWebView, scrollEnabled: Bool) {
         view.scrollView.minimumZoomScale = 0.5
@@ -2592,12 +2749,43 @@ struct WebView: UIViewRepresentable {
     /// 不被 Home 指示条挡）；没有 viewport 就补一个。
     /// 只动 viewport 这一行，不碰页面其余内容/动画/脚本。
     static func zoomableHTML(_ html: String) -> String {
-        let meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5, user-scalable=yes\">"
-        let viewportPattern = "<meta[^>]*name\\s*=\\s*[\"']viewport[\"'][^>]*>"
-        if let range = html.range(of: viewportPattern,
+        // 保留页面自己声明的 width/initial-scale（固定 375 宽的
+        // 交付页靠它整体缩放适配，强改 device-width 会让它按
+        // 更宽的视口排版、右侧溢出被裁——「显示不完整」来源
+        // 之一）；只去掉锁缩放项，补 viewport-fit=cover 与
+        // 放开捏合。与注入脚本同一口径。
+        let pattern = "<meta[^>]*name\\s*=\\s*[\'\"]viewport[\'\"][^>]*>"
+        if let range = html.range(of: pattern,
                                   options: [.regularExpression, .caseInsensitive]) {
+            let tag = String(html[range])
+            var parts: [String] = []
+            if let contentRange = tag.range(
+                of: "content\\s*=\\s*[\'\"]([^\'\"]*)[\'\"]",
+                options: [.regularExpression, .caseInsensitive]) {
+                let content = String(tag[contentRange])
+                if let firstQuote = content.firstIndex(where: { $0 == "\"" || $0 == "'" }),
+                   let lastQuote = content.lastIndex(where: { $0 == "\"" || $0 == "'" }),
+                   firstQuote < lastQuote {
+                    let value = content[content.index(after: firstQuote)..<lastQuote]
+                    parts = value.split(separator: ",")
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .filter { part in
+                            !part.isEmpty
+                                && !part.lowercased().hasPrefix("maximum-scale")
+                                && !part.lowercased().hasPrefix("minimum-scale")
+                                && !part.lowercased().hasPrefix("user-scalable")
+                                && !part.lowercased().hasPrefix("viewport-fit")
+                        }
+                }
+            }
+            if parts.isEmpty { parts = ["width=device-width", "initial-scale=1"] }
+            parts.append("viewport-fit=cover")
+            parts.append("maximum-scale=5")
+            parts.append("user-scalable=yes")
+            let meta = "<meta name=\"viewport\" content=\"\(parts.joined(separator: ", "))\">"
             return html.replacingCharacters(in: range, with: meta)
         }
+        let meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=5, user-scalable=yes\">"
         if let head = html.range(of: "<head[^>]*>",
                                  options: [.regularExpression, .caseInsensitive]) {
             return html.replacingCharacters(in: head, with: String(html[head]) + meta)
@@ -2652,6 +2840,7 @@ struct WebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ container: ContainerView, coordinator: Coordinator) {
+        coordinator.cancelPendingLoad()
         container.onLayout = nil
         if let view = container.webView {
             WebViewPool.release(view)
@@ -2662,8 +2851,6 @@ struct WebView: UIViewRepresentable {
 
     private func applyScrollState(_ view: WKWebView) {
         view.scrollView.isScrollEnabled = scrollEnabled
-        // 卡片内嵌预览时网页不抢手势，列表在卡片上也能正常滑；
-        // 全屏时滚动和捏合都恢复
         view.scrollView.panGestureRecognizer.isEnabled = scrollEnabled
         Self.applyZoomScales(view, scrollEnabled: scrollEnabled)
         Self.zeroInsets(view)
@@ -4434,7 +4621,7 @@ struct ArtifactCard: View, Equatable {
             && a.artifact.title == b.artifact.title
             && a.artifact.createdAt == b.artifact.createdAt
             && a.artifact.kind == b.artifact.kind
-            && a.artifact.code?.count == b.artifact.code?.count
+            && a.artifact.code?.utf8.count == b.artifact.code?.utf8.count
             && a.artifact.url == b.artifact.url
     }
     let artifact: Artifact
@@ -4445,8 +4632,10 @@ struct ArtifactCard: View, Equatable {
 
     init(artifact: Artifact) {
         self.artifact = artifact
-        self.cachedLineCount = artifact.lineCount
-        self.cachedCharCount = artifact.charCount
+        // 行数/字符数收集产物时已在后台算好存进 Artifact；
+        // 以前每次构造卡片（列表每次重绘）都把整份代码重扫一遍
+        self.cachedLineCount = artifact.cachedLineCount
+        self.cachedCharCount = artifact.cachedCharCount
         self.cachedDateText = artifact.createdAt > 0
             ? Self.dateFormatter.string(
                 from: Date(timeIntervalSince1970: artifact.createdAt / 1000))

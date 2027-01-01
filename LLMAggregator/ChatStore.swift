@@ -12,19 +12,28 @@ private final class ThinkingEffortBox {
 
 /// 流式 delta 缓冲（线程安全）：接口每来一个 token 只往这里追加，
 /// 不再逐 token 建一个 MainActor 任务往主线程塞——长输出时成千上万
-/// 个小任务排队本身就拖帧。界面每约 16ms（配 120Hz 高刷）从这里整批取走刷一次。
+/// 个小任务排队本身就拖帧。
+/// 刷新与内容增量绑定、合并触发（2027-01-01 掉帧复查）：以前固定
+/// 约 16ms 刷一次，等于每秒最多 62 次整页 body 重算 + 当前气泡
+/// 全文重排版 + scrollTo 强制布局，内容越长每刷越贵、还和 120Hz
+/// 滚动抢主线程——这是代码层面的掉帧主因之一，与磨砂渲染无关。
+/// 现在攒够 512 字节立即刷（大块输出不延迟），否则 40ms 合并刷
+/// 一次（每秒最多 25 次）；画质/玻璃/高刷锁都不动，文字上屏
+/// 节奏仍连续，滚动帧率不再被刷新任务挤占。
 private final class StreamDeltaBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var text = ""
     private var target: (convID: String, msgID: String)? = nil
     private var scheduled = false
+    private var immediateScheduled = false
 
-    /// 追加一段 delta；返回 true 表示调用方需要安排一次定时刷新
-    /// （同一批里只安排一次，后续 token 只追加不建任务）。
+    /// 追加一段 delta；scheduleDelayMs 非 nil 表示调用方要安排一次
+    /// 延迟刷新（同一批只安排一次，后续 token 只追加不建任务；
+    /// 攒够 512 字节时安排 0ms 立即刷，且只安排一次）。
     /// 目标消息变了先把旧批交出去，避免串到别的消息上。
     func append(_ delta: String, convID: String, msgID: String)
         -> (flushNow: (convID: String, msgID: String, text: String)?,
-            schedule: Bool) {
+            scheduleDelayMs: Int?) {
         lock.lock()
         defer { lock.unlock() }
         var flushNow: (convID: String, msgID: String, text: String)? = nil
@@ -34,9 +43,14 @@ private final class StreamDeltaBuffer: @unchecked Sendable {
         }
         target = (convID, msgID)
         text += delta
-        if scheduled { return (flushNow, false) }
+        if text.utf8.count >= 512 {
+            if immediateScheduled { return (flushNow, nil) }
+            immediateScheduled = true
+            return (flushNow, 0)
+        }
+        if scheduled { return (flushNow, nil) }
         scheduled = true
-        return (flushNow, true)
+        return (flushNow, 40)
     }
 
     /// 取走当前整批（界面刷新/生成收尾时调用）
@@ -44,6 +58,7 @@ private final class StreamDeltaBuffer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         scheduled = false
+        immediateScheduled = false
         guard let t = target, !text.isEmpty else { text = ""; return nil }
         let batch = (t.convID, t.msgID, text)
         text = ""
@@ -291,14 +306,24 @@ final class ChatStore: ObservableObject {
 
     /// 对话指纹：任一段对话新增/删除/改名/新消息/同步合并都会变；
     /// 流式输出中途不变（updatedAt 只在生成结束时写）。
+    /// 指纹缓存：ContentView body 每批流式刷新都会读它两次
+    /// （产物角标 task id + 接手表失效键），以前每次把全部对话
+    /// 重新哈希一遍。结构变化（发送/删除/改名/同步合并/生成
+    /// 收尾）都走 persistAndPush 或 syncNow，在那里失效即可；
+    /// 流式追加正文不改指纹输入，缓存全程命中。
+    private var artifactsFingerprintCache: Int? = nil
+
     var artifactsFingerprint: Int {
+        if let artifactsFingerprintCache { return artifactsFingerprintCache }
         var hasher = Hasher()
         for conv in conversations where !conv.isDeleted {
             hasher.combine(conv.id)
             hasher.combine(conv.updatedAt)
             hasher.combine(conv.messages.count)
         }
-        return hasher.finalize()
+        let value = hasher.finalize()
+        artifactsFingerprintCache = value
+        return value
     }
 
     /// 产物列表（缓存新鲜直接返回；过期在后台线程重新收集）。
@@ -718,8 +743,8 @@ final class ChatStore: ObservableObject {
                     // 只往线程安全缓冲里追加，不逐 token 建主线程任务
                     self?.appendDelta(delta, convID: convID, msgID: assistantID)
                 }
-                // 等最后一批 delta 落地并刷出缓冲
-                try? await Task.sleep(nanoseconds: 120_000_000)
+                // delta 回调在 streamChat 返回前已同步全部送达，
+                // 直接刷出缓冲即可（以前白等 120ms 才收尾）
                 flushPendingDelta()
                 let content = messageContent(convID: convID, msgID: assistantID)
                 let hitLimit = ["length", "max_tokens", "max_output_tokens"].contains(finish)
@@ -776,10 +801,11 @@ final class ChatStore: ObservableObject {
         return out
     }
 
-    // 流式 delta 先进线程安全缓冲、每约 16ms 合并刷一次界面
-    // （与 120Hz 高刷匹配，不用 80ms 压帧）：逐 token 不建主线程
-    // 任务，刷新只动当前气泡（Equatable/增量缓存见 ContentView），
-    // 高频合并也不会整表重绘。
+    // 流式 delta 先进线程安全缓冲、与增量绑定合并刷界面：
+    // 攒够 512 字节立即刷，否则 40ms 合并一次。逐 token 不建
+    // 主线程任务，刷新只动当前气泡（Equatable/增量缓存见
+    // ContentView）。高刷锁 120Hz 不变——锁的是屏幕刷新率，
+    // 不是要求文字每 16ms 强制整页重排一次。
     private nonisolated let deltaBuffer = StreamDeltaBuffer()
 
     private nonisolated func appendDelta(_ delta: String, convID: String, msgID: String) {
@@ -790,9 +816,11 @@ final class ChatStore: ObservableObject {
         if let batch = result.flushNow {
             Task { @MainActor [weak self] in self?.applyDeltaBatch(batch) }
         }
-        if result.schedule {
+        if let delayMs = result.scheduleDelayMs {
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 16_000_000)
+                if delayMs > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+                }
                 self?.flushPendingDelta()
             }
         }
@@ -931,6 +959,7 @@ final class ChatStore: ObservableObject {
         } catch {
             handleSyncFailure(error, manual: manual)
         }
+        artifactsFingerprintCache = nil
         persistLocal()
     }
 
@@ -994,8 +1023,30 @@ final class ChatStore: ObservableObject {
     }
 
     private func pushAll() async throws {
-        try await cloud.putData(token: cloudToken, kind: "settings", data: settingsPayload())
-        try await cloud.putData(token: cloudToken, kind: "history", data: historyPayload())
+        // 拼包（全部历史逐条建字典）+ JSON 序列化都不在主线程做：
+        // 以前 historyPayload() 在主线程把全部对话/消息走一遍，
+        // 历史越长发送/收尾那一下越卡。快照是值类型拷贝（COW，
+        // 便宜），拼包与上传在后台任务里完成。
+        let conversationsSnapshot = conversations
+        let providersSnapshot = providers
+        let singleSnapshot = single
+        let modeSnapshot = mode
+        let selectedSnapshot = selectedConversationID
+        let purgedSnapshot = purged
+        let token = cloudToken
+        let cloudClient = cloud
+        try await Task.detached(priority: .utility) {
+            try await cloudClient.putData(
+                token: token, kind: "settings",
+                data: Self.settingsPayload(providers: providersSnapshot,
+                                           single: singleSnapshot,
+                                           mode: modeSnapshot))
+            try await cloudClient.putData(
+                token: token, kind: "history",
+                data: Self.historyPayload(conversations: conversationsSnapshot,
+                                          selectedConversationID: selectedSnapshot,
+                                          purged: purgedSnapshot))
+        }.value
     }
 
     private func schedulePush() {
@@ -1025,7 +1076,9 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    private func settingsPayload() -> [String: Any] {
+    nonisolated private static func settingsPayload(
+        providers: [AIFamily: ProviderConfig], single: ProviderConfig,
+        mode: APIMode) -> [String: Any] {
         var provs: [String: Any] = [:]
         for f in AIFamily.allCases {
             let p = providers[f] ?? ProviderConfig()
@@ -1116,7 +1169,9 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    private func historyPayload() -> [String: Any] {
+    nonisolated private static func historyPayload(
+        conversations: [Conversation], selectedConversationID: String?,
+        purged: [[String: Any]]) -> [String: Any] {
         // 空对话不推云端，避免历史被空对话刷屏；删除墓碑照常推
         let convs: [[String: Any]] = conversations
             .filter { !$0.messages.isEmpty || $0.isDeleted }
@@ -1146,7 +1201,8 @@ final class ChatStore: ObservableObject {
                 return d
             }
         return ["convs": convs, "activeId": selectedConversationID ?? "",
-                "purged": purged, "updatedAt": nowMs()]
+                "purged": purged,
+                "updatedAt": Date().timeIntervalSince1970 * 1000]
     }
 
     private func mergeCloudHistory(_ raw: Any, keepSelection: Bool = false) {
@@ -1406,6 +1462,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func persistAndPush() {
+        artifactsFingerprintCache = nil
         persistLocal()
         schedulePush()
     }

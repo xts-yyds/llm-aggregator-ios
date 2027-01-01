@@ -722,12 +722,10 @@ struct Artifact: Identifiable, Equatable {
     /// 交付时间（毫秒时间戳，与消息 createdAt 一致）
     var createdAt: Double = 0
 
-    var lineCount: Int {
-        // 按字节数换行，不切分出整份子串数组（长代码每次计数都分配）
-        guard let code, !code.isEmpty else { return 0 }
-        return code.utf8.lazy.filter { $0 == 10 }.count + 1
-    }
-    var charCount: Int { code?.count ?? 0 }
+    /// 行数/字符数：收集时在后台算一次存这里，卡片构造直接读，
+    /// 不在列表重绘时反复扫整份代码（charCount 逐字计数最贵）
+    var cachedLineCount: Int = 0
+    var cachedCharCount: Int = 0
     /// 交付者标注：外号 + 模型（模型显示时 - 换 .，与气泡一致）
     var delivererText: String {
         let name = family?.nickname ?? "AI"
@@ -808,7 +806,10 @@ func collectArtifacts(from conversations: [Conversation]) -> [Artifact] {
                         family: message.resolvedFamily,
                         model: message.model,
                         conversationTitle: conv.title,
-                        createdAt: message.createdAt))
+                        createdAt: message.createdAt,
+                        cachedLineCount: code.isEmpty ? 0
+                            : code.utf8.lazy.filter { $0 == 10 }.count + 1,
+                        cachedCharCount: code.count))
                 case .text(let text):
                     for (urlIndex, url) in artifactURLs(in: text).enumerated() {
                         let kind = artifactKind(for: url)
