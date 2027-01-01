@@ -152,13 +152,16 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     /// 这条消息当时用的模型名（固定随消息走，旧数据为 nil）
     var model: String? = nil
 
-    /// 渲染/标注用的固定身份：先看消息自己存的 family；
-    /// 旧数据缺 family 时只按这条消息自己的 model 推断；
-    /// 两样都没有就为 nil（通用 AI 显示），绝不按当前选中 AI 或对话当前 family 猜。
+    /// 渲染/标注用的固定身份（谁回复显示谁，数据要真实）：
+    /// 消息自己的 model 能认定哪家就以 model 为准——旧版错冻的
+    /// family（如把龙娘的回复冻成大小姐）不能压过 model 证据；
+    /// model 认定不了才看存的 family；两样都没有就为 nil
+    /// （通用 AI 显示），绝不按当前选中 AI 猜。
     var resolvedFamily: AIFamily? {
-        if let family { return family }
-        guard let model, !model.isEmpty else { return nil }
-        return AIFamily.matching(modelID: model)
+        if let model, !model.isEmpty, let byModel = AIFamily.matching(modelID: model) {
+            return byModel
+        }
+        return family
     }
 }
 

@@ -73,22 +73,56 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// 旧消息没有身份字段：只能按这条消息自己的 model 推断并冻结。
-    /// 绝不按当前选中的 AI、也不按对话当前 family 补——那会把龙娘的旧回复
-    /// 标成大小姐（主人说的串标）。model 也推断不出来就保持 nil，通用显示。
-    /// 已有明确 family 的消息一个字都不动。返回是否有改动。
+    /// 旧消息身份修复（谁回复显示谁，数据要真实）：
+    /// 1) 消息自己有 model：以 model 认定的那家为准，family 缺了就补、
+    ///    family 与 model 冲突（旧版错冻的）就纠正过来；
+    /// 2) 整段对话是旧数据（助手消息全都没有 model、且只出现过一家或
+    ///    全都没身份），而对话存的 model 明确属于某一家（如鹈鹕那段
+    ///    model=gpt-6.3-astra）：这段回复就是那家出的，把错冻成别家
+    ///    （如大小姐）的头像/标注纠正回那家，并把 model 冻结进消息。
+    ///    已经出现多家明确身份的对话（真切换接手过）绝不走这条，
+    ///    免得把别家的旧回复改标；
+    /// 3) 绝不按当前选中的 AI 猜。返回是否有改动。
     @discardableResult
     private func backfillMessageFamilies() -> Bool {
         var changed = false
         for i in conversations.indices {
+            // 1) 按消息自己的 model 纠正/补齐
             for j in conversations[i].messages.indices
-            where conversations[i].messages[j].role == .assistant
-                && conversations[i].messages[j].family == nil {
+            where conversations[i].messages[j].role == .assistant {
                 if let model = conversations[i].messages[j].model, !model.isEmpty,
-                   let inferred = AIFamily.matching(modelID: model) {
+                   let inferred = AIFamily.matching(modelID: model),
+                   conversations[i].messages[j].family != inferred {
                     conversations[i].messages[j].family = inferred
                     changed = true
                 }
+            }
+            // 2) 整段旧数据：以对话 model 认定的那家为准纠正错冻身份
+            let assistants = conversations[i].messages.filter { $0.role == .assistant }
+            guard !assistants.isEmpty,
+                  assistants.allSatisfy({ ($0.model ?? "").isEmpty }),
+                  let evidence = AIFamily.matching(modelID: conversations[i].model)
+            else { continue }
+            let knownFamilies = Set(assistants.compactMap { $0.family })
+            guard knownFamilies.count <= 1 else { continue }   // 多家接手过，不动
+            for j in conversations[i].messages.indices
+            where conversations[i].messages[j].role == .assistant {
+                if conversations[i].messages[j].family != evidence {
+                    conversations[i].messages[j].family = evidence
+                    changed = true
+                }
+                if (conversations[i].messages[j].model ?? "").isEmpty {
+                    conversations[i].messages[j].model = conversations[i].model
+                    changed = true
+                }
+            }
+            if conversations[i].family != evidence {
+                conversations[i].family = evidence
+                changed = true
+            }
+            if let tf = conversations[i].titleFamily, tf != evidence {
+                conversations[i].titleFamily = evidence
+                changed = true
             }
         }
         return changed
@@ -841,12 +875,38 @@ final class ChatStore: ObservableObject {
             let localIndex = conversations.firstIndex(where: { $0.id == id })
             let localConv = localIndex.map { conversations[$0] }
             let localMessages = localConv?.messages ?? []
-            // 对话起源标注固定：本地已有的不被云端覆盖；本地没有才用云端存的，
-            // 再没有才按对话起源模型推断。注意这只是对话标注兜底，
-            // 绝不拿它给单条旧回复定身份（见下面消息合并）。
-            let convFamily = localConv?.family
-                ?? AIFamily.fromStored(item["family"] as? String)
-                ?? AIFamily.matching(modelID: (item["model"] as? String) ?? "")
+            // 云端对话归属证据：云端存的 family 与 model 互相印证时
+            // （如鹈鹕那段 family=gpt、model=gpt-6.3-astra），这就是
+            // 这段旧回复真实的出处，网页端正是靠它显示龙娘。
+            // 手机本地旧缓存错冻的大小姐不能压过这份证据。
+            let cloudConvFamily = AIFamily.fromStored(item["family"] as? String)
+            let cloudConvModel = (item["model"] as? String) ?? ""
+            let cloudModelFamily = AIFamily.matching(modelID: cloudConvModel)
+            let cloudEvidence: AIFamily? = {
+                if let cloudConvFamily, let cloudModelFamily {
+                    return cloudConvFamily == cloudModelFamily ? cloudConvFamily : nil
+                }
+                return cloudModelFamily ?? cloudConvFamily
+            }()
+            // 云端整段是旧数据（助手消息都没存 family/model）时，
+            // 旧回复归属以云端对话证据为准；云端消息自带身份的
+            // （真切换接手过）逐条认消息自己的，不走整段证据。
+            let cloudRawMsgs = (item["messages"] as? [[String: Any]]) ?? []
+            let cloudLegacy = cloudRawMsgs.contains {
+                (($0["role"] as? String) ?? "assistant") == "assistant"
+            } && cloudRawMsgs.allSatisfy { m in
+                guard ((m["role"] as? String) ?? "assistant") == "assistant" else { return true }
+                let hasFamily = AIFamily.fromStored(m["family"] as? String) != nil
+                    || AIFamily.fromStored(m["ai"] as? String) != nil
+                    || AIFamily.fromStored(m["provider"] as? String) != nil
+                let hasModel = !((m["model"] as? String) ?? "").isEmpty
+                return !hasFamily && !hasModel
+            }
+            let legacyEvidence = cloudLegacy ? cloudEvidence : nil
+            let convFamily = legacyEvidence
+                ?? localConv?.family
+                ?? cloudConvFamily
+                ?? cloudModelFamily
                 ?? .claude
             let msgs: [ChatMessage] = ((item["messages"] as? [[String: Any]]) ?? []).map { m in
                 let msgID = (m["id"] as? String) ?? UUID().uuidString
@@ -866,25 +926,46 @@ final class ChatStore: ObservableObject {
                 }
                 let role = ChatMessage.Role(rawValue: (m["role"] as? String) ?? "assistant") ?? .assistant
                 let localMsg = localMessages.first(where: { $0.id == msgID })
-                // 身份合并铁律：谁回复显示谁，固定不变。
-                // 1) 本地已冻结的明确 family 不被云端/当前选中/对话 family 覆盖；
-                // 2) 本地没有、云端有明确 family/ai/provider，用云端的；
-                // 3) 两边都没有，只按这条消息自己的 model 推断；
-                // 4) 还推断不出就 nil 通用显示，绝不按对话当前 family 或当前选中 AI 猜。
-                // 本地与云端明确身份冲突时，用消息自己的 model 裁决（model 与哪边一致用哪边），
-                // model 也裁决不了就保留本地已冻结的那份。
+                // 身份合并铁律：谁回复显示谁，固定不变，数据要真实。
+                // 1) 消息自己的 model 能认定哪家，就以 model 为准
+                //    （本地错冻的 family 与 model 冲突时纠正过来）；
+                // 2) 云端整段旧数据（消息没存身份）而云端对话 family+model
+                //    互相印证时，旧回复就是那家出的，本地错冻的别家
+                //    头像必须纠正（如鹈鹕是龙娘出的，不是大小姐）；
+                // 3) 云端消息自带明确 family/ai/provider，用云端的；
+                // 4) 本地已冻结且无任何证据推翻的，保留本地；
+                // 5) 还认定不了就 nil 通用显示，绝不按当前选中 AI 猜。
                 let cloudFamily = AIFamily.fromStored(m["family"] as? String)
                     ?? AIFamily.fromStored(m["ai"] as? String)
                     ?? AIFamily.fromStored(m["provider"] as? String)
-                // 模型同样固定：本地已存的优先，云端不覆盖
-                let model = localMsg?.model ?? (m["model"] as? String)
+                let cloudMsgModel = (m["model"] as? String)
+                let localModel = localMsg?.model
+                // 本地 model 若与云端整段证据冲突且本地 family 也对不上
+                // 本地 model，说明本地 model 也是旧版串写的，不采信
+                let model: String? = {
+                    // 云端旧消息没存身份、对话证据明确时，本地错冻的
+                    // family/model 一并纠正回云端证据那家
+                    if role == .assistant, legacyEvidence != nil,
+                       cloudFamily == nil, (cloudMsgModel ?? "").isEmpty,
+                       !cloudConvModel.isEmpty {
+                        return cloudConvModel
+                    }
+                    if let localModel, !localModel.isEmpty { return localModel }
+                    if let cloudMsgModel, !cloudMsgModel.isEmpty { return cloudMsgModel }
+                    return nil
+                }()
                 let modelFamily = model.flatMap { AIFamily.matching(modelID: $0) }
                 let family: AIFamily?
-                if let localFamily = localMsg?.family, let cloudFamily, localFamily != cloudFamily {
-                    family = (modelFamily == cloudFamily) ? cloudFamily : localFamily
+                if role == .assistant, let legacyEvidence,
+                   cloudFamily == nil, (cloudMsgModel ?? "").isEmpty,
+                   modelFamily == nil || modelFamily == legacyEvidence {
+                    family = legacyEvidence
+                } else if let modelFamily, role == .assistant {
+                    family = modelFamily
+                } else if let cloudFamily {
+                    family = cloudFamily
                 } else {
-                    family = localMsg?.family ?? cloudFamily
-                        ?? (role == .assistant ? modelFamily : nil)
+                    family = localMsg?.family
                 }
                 return ChatMessage(
                     id: msgID,
@@ -902,15 +983,20 @@ final class ChatStore: ObservableObject {
                 id: id,
                 title: keepLocalTitle ? (localConv?.title ?? "新对话")
                     : ((item["title"] as? String) ?? localConv?.title ?? "新对话"),
-                // 起源模型固定：本地已有的不被云端最新模型覆盖
-                model: (localConv?.model.isEmpty == false ? localConv!.model
-                    : ((item["model"] as? String) ?? "")),
+                // 起源模型：整段旧数据以云端证据模型为准纠正本地错存的；
+                // 否则本地已有的不被云端最新模型覆盖
+                model: (legacyEvidence != nil && !cloudConvModel.isEmpty
+                    ? cloudConvModel
+                    : (localConv?.model.isEmpty == false ? localConv!.model
+                        : cloudConvModel)),
                 family: convFamily,
                 messages: msgs,
                 updatedAt: updated,
                 deletedAt: (item["deletedAt"] as? NSNumber)?.doubleValue,
                 manualTitle: cloudManualTitle || (localConv?.manualTitle ?? false),
-                titleFamily: localConv?.titleFamily
+                // 命名标注：整段旧数据认云端证据那家，本地错冻的别家纠正掉
+                titleFamily: legacyEvidence
+                    ?? localConv?.titleFamily
                     ?? AIFamily.fromStored(item["titleFamily"] as? String)
                     ?? AIFamily.fromStored(item["title_family"] as? String))
             if let i = localIndex {
@@ -923,6 +1009,25 @@ final class ChatStore: ObservableObject {
                             .sorted { $0.createdAt < $1.createdAt }
                     }
                     conversations[i] = conv
+                } else if let legacyEvidence {
+                    // 本地这份更新、不能整段被云端覆盖时，归属纠正也不能
+                    // 被挡在门外：只把同 id 旧回复的头像/标注纠正回云端
+                    // 证据那家，本地正文和新消息原样保留。
+                    // （之前就是这里把纠正挡掉，手机上一直显示大小姐。）
+                    let cloudIDs = Set(conv.messages.map(\.id))
+                    for j in conversations[i].messages.indices
+                    where conversations[i].messages[j].role == .assistant
+                        && cloudIDs.contains(conversations[i].messages[j].id) {
+                        conversations[i].messages[j].family = legacyEvidence
+                        if !cloudConvModel.isEmpty {
+                            conversations[i].messages[j].model = cloudConvModel
+                        }
+                    }
+                    conversations[i].family = legacyEvidence
+                    if !cloudConvModel.isEmpty {
+                        conversations[i].model = cloudConvModel
+                    }
+                    conversations[i].titleFamily = legacyEvidence
                 }
             } else {
                 conversations.append(conv)
