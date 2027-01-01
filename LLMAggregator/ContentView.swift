@@ -119,9 +119,13 @@ struct FamilyAvatar: View {
                     .scaleEffect(1.05)
                     .offset(x: size * 0.02, y: size * 0.01)
             } else {
+                // 草图头像 img scale(1.55) 裁大头：全身立绘直接
+                // fill 进圆圈会变成小全身，和草图差距最明显
                 Image(family.assetName)
                     .resizable()
                     .scaledToFill()
+                    .scaleEffect(1.55)
+                    .offset(y: size * 0.20)
             }
         }
             .frame(width: size, height: size)
@@ -744,6 +748,35 @@ struct GradientGearButton: View {
     }
 }
 
+/// 草图定版页眉：弹窗不用系统导航栏标题，玻璃标题 + 关闭钮，
+/// 与网页草图各页顶部一致（系统标题栏是源码显老旧的主因之一）。
+struct SheetHeader<Trailing: View>: View {
+    let title: String
+    let family: AIFamily
+    let onClose: () -> Void
+    @ViewBuilder var trailing: () -> Trailing
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.app(.title3, weight: .bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            trailing()
+            LiquidGlassIconButton(systemImage: "xmark", family: family,
+                                  label: "关闭") { onClose() }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
+    }
+}
+extension SheetHeader where Trailing == EmptyView {
+    init(title: String, family: AIFamily, onClose: @escaping () -> Void) {
+        self.init(title: title, family: family, onClose: onClose) { EmptyView() }
+    }
+}
+
 // MARK: - 主界面
 
 /// 消息列表底部哨兵在滚动坐标系里的位置（判断主人是不是滑回了底部）
@@ -793,6 +826,10 @@ struct ContentView: View {
             ZStack {
                 AmbientBackground(family: store.selectedFamily).equatable()
                 VStack(spacing: 0) {
+                    // 草图定版悬浮顶栏：不用系统导航栏材质条，
+                    // 历史 | 模型胶囊 | 全部产物角标 + 渐变齿轮
+                    // 直接悬浮在氛围背景上，和网页草图一致。
+                    topBar
                     if store.mode == .multi {
                         FamilyStripView(
                             selectedFamily: store.selectedFamily,
@@ -821,9 +858,7 @@ struct ContentView: View {
                     .equatable()
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbarContent }
-            .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .tint(store.selectedFamily.readableTint)
         }
         .sheet(isPresented: $showHistory) { HistoryView().liquidGlassSheet(family: store.selectedFamily) }
@@ -857,107 +892,107 @@ struct ContentView: View {
                               : appearanceMode == "light" ? .light : nil)
     }
 
-    // MARK: 工具栏（草图定版：历史 | 模型胶囊 | 全部产物角标 + 渐变齿轮）
+    // MARK: 悬浮顶栏（草图定版：历史 | 模型胶囊 | 全部产物角标 + 渐变齿轮）
+    // 不用系统导航栏：草图里顶栏是悬浮液态玻璃，系统材质条会把
+    // 整个界面拉回老旧原生观感（主人反馈源码与草图差距大）。
 
-    @ToolbarContentBuilder
-    private var toolbarContent: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarLeading) {
+    private var topBar: some View {
+        HStack(spacing: 8) {
             LiquidGlassIconButton(systemImage: "list.bullet",
                                   family: store.selectedFamily,
                                   label: "历史对话") { showHistory = true }
-        }
-        ToolbarItem(placement: .principal) {
-            // 顶部模型胶囊：无硬边横线/内高光线/描边圈，只有氛围色
-            // 渐变玻璃 + 柔和外阴影；倍率徽章收进胶囊内右侧，
-            // 思考强度在其下；长模型名缩小字号完整显示不截断
-            Button { showModels = true } label: {
-                HStack(spacing: 8) {
-                    FamilyAvatar(family: store.selectedFamily, size: 36)
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(store.selectedFamily.nickname)
-                                .font(.app(.headline, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Text(store.selectedFamily.originalName)
-                                .font(.app(.caption2))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        if store.currentModel.isEmpty {
-                            Text("未选模型")
-                                .font(.app(.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        } else {
-                            ModelNameView(model: store.currentModel,
-                                          family: store.selectedFamily,
-                                          fontSize: 12.5, compact: true)
-                        }
+            Spacer(minLength: 0)
+        Button { showModels = true } label: {
+            HStack(spacing: 8) {
+                FamilyAvatar(family: store.selectedFamily, size: 36)
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(store.selectedFamily.nickname)
+                            .font(.app(.headline, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text(store.selectedFamily.originalName)
+                            .font(.app(.caption2))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    VStack(alignment: .center, spacing: 3) {
-                        RatioBadge(ratio: store.currentConfig.currentRatio,
-                                   compact: true)
-                        HStack(spacing: 2) {
-                            Text("思考 \(store.currentThinkingEffort?.label ?? "默认")")
-                                .font(.app(.caption2, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(store.selectedFamily.readableTint)
-                        }
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                }
-                .padding(.leading, 6)
-                .padding(.trailing, 11)
-                .padding(.vertical, 5)
-                .background {
-                    let shape = Capsule(style: .continuous)
-                    shape.fill(.regularMaterial)
-                    shape.fill(LinearGradient(
-                        colors: [store.selectedFamily.primary.opacity(0.30),
-                                 LiquidGlass.solid.opacity(0.55),
-                                 store.selectedFamily.secondary.opacity(0.16)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
-                .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
-                .shadow(color: store.selectedFamily.primary.opacity(0.22),
-                        radius: 7, y: 3)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("选择模型，\(store.currentModel.isEmpty ? "未选模型" : prettyModelText(store.currentModel))")
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            // 全部产物带数量角标；新对话在历史抽屉右上角
-            ZStack(alignment: .topTrailing) {
-                LiquidGlassIconButton(systemImage: "square.stack.3d.up",
+                    if store.currentModel.isEmpty {
+                        Text("未选模型")
+                            .font(.app(.caption))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        ModelNameView(model: store.currentModel,
                                       family: store.selectedFamily,
-                                      label: "全部产物") { showArtifacts = true }
-                if artifactBadgeCount > 0 {
-                    Text(artifactBadgeCount > 99 ? "99+" : "\(artifactBadgeCount)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(store.selectedFamily.onTint)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 18, minHeight: 18)
-                        .background {
-                            Capsule().fill(LinearGradient(
-                                colors: [store.selectedFamily.primary,
-                                         store.selectedFamily.secondary],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                        }
-                        .overlay {
-                            Capsule().strokeBorder(Color.white.opacity(0.65), lineWidth: 0.8)
-                        }
-                        .offset(x: 6, y: -5)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                                      fontSize: 12.5, compact: true)
+                    }
+                }
+                VStack(alignment: .center, spacing: 3) {
+                    RatioBadge(ratio: store.currentConfig.currentRatio,
+                               compact: true)
+                    HStack(spacing: 2) {
+                        Text("思考 \(store.currentThinkingEffort?.label ?? "默认")")
+                            .font(.app(.caption2, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(store.selectedFamily.readableTint)
+                    }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            GradientGearButton(family: store.selectedFamily) { showSettings = true }
+            .padding(.leading, 6)
+            .padding(.trailing, 11)
+            .padding(.vertical, 5)
+            .frame(minHeight: 52)
+            .background {
+                let shape = Capsule(style: .continuous)
+                shape.fill(.regularMaterial)
+                shape.fill(LinearGradient(
+                    colors: [store.selectedFamily.primary.opacity(0.30),
+                             LiquidGlass.solid.opacity(0.55),
+                             store.selectedFamily.secondary.opacity(0.16)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            }
+            .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
+            .shadow(color: store.selectedFamily.primary.opacity(0.22),
+                    radius: 7, y: 3)
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("选择模型，\(store.currentModel.isEmpty ? "未选模型" : prettyModelText(store.currentModel))")
+            Spacer(minLength: 0)
+        // 全部产物带数量角标；新对话在历史抽屉右上角
+        ZStack(alignment: .topTrailing) {
+            LiquidGlassIconButton(systemImage: "square.stack.3d.up",
+                                  family: store.selectedFamily,
+                                  label: "全部产物") { showArtifacts = true }
+            if artifactBadgeCount > 0 {
+                Text(artifactBadgeCount > 99 ? "99+" : "\(artifactBadgeCount)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(store.selectedFamily.onTint)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background {
+                        Capsule().fill(LinearGradient(
+                            colors: [store.selectedFamily.primary,
+                                     store.selectedFamily.secondary],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                    .overlay {
+                        Capsule().strokeBorder(Color.white.opacity(0.65), lineWidth: 0.8)
+                    }
+                    .offset(x: 6, y: -5)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        GradientGearButton(family: store.selectedFamily) { showSettings = true }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
     }
 
     // MARK: 消息列表
@@ -1311,21 +1346,25 @@ struct FamilyStripView: View, Equatable {
                     familyChip(family)
                 }
             }
-            .padding(.horizontal, AppLayout.pageMargin)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
         }
+        // 草图定版：悬浮玻璃胶囊，不再是整条材质带+底部分隔线
         .background {
-            Rectangle().fill(.regularMaterial)
-            Rectangle().fill(LiquidGlass.solid)
-            LinearGradient(colors: [selectedFamily.primary.opacity(0.16),
-                                    Color.clear],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            LinearGradient(colors: [Color.white.opacity(0.22), Color.clear],
-                           startPoint: .top, endPoint: .center)
+            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+            shape.fill(.regularMaterial)
+            shape.fill(LinearGradient(
+                colors: [selectedFamily.primary.opacity(0.20),
+                         LiquidGlass.solid.opacity(0.55),
+                         selectedFamily.secondary.opacity(0.12)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
         }
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
-        }
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 6)
+        .shadow(color: selectedFamily.primary.opacity(0.18), radius: 8, y: 3)
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
     }
 
     private func familyChip(_ family: AIFamily) -> some View {
@@ -1338,7 +1377,7 @@ struct FamilyStripView: View, Equatable {
         // 不误触）。不用 Button 是因为 Button 的点按无法与长按互斥。
         return VStack(spacing: 4) {
             ZStack(alignment: .bottomTrailing) {
-                FamilyAvatar(family: family, size: 40)
+                FamilyAvatar(family: family, size: 42)
                     .overlay {
                         Circle().strokeBorder(
                             selected ? family.readableTint : Color.clear, lineWidth: 2)
@@ -3910,39 +3949,39 @@ struct HistoryView: View {
 
     var body: some View {
         ZStack {
-        NavigationStack {
-            Group {
-                if filtered.isEmpty {
-                    ContentUnavailableView(
-                        search.isEmpty ? "暂无对话" : "没有找到对话",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text(search.isEmpty ? "点右上角开始一段新对话" : "换个关键词试试"))
-                } else {
-                    List {
+        // 草图定版：玻璃页眉 + 玻璃搜索胶囊 + 卡片列表，
+        // 不用系统导航标题/searchable/List（显老旧原生）
+        VStack(spacing: 0) {
+            SheetHeader(title: "历史对话", family: store.selectedFamily,
+                        onClose: { dismiss() }) {
+                LiquidGlassIconButton(systemImage: "square.and.pencil",
+                                      family: store.selectedFamily,
+                                      label: "新对话") {
+                    store.newConversation()
+                    dismiss()
+                }
+            }
+            ModelSearchField(text: $search, family: store.selectedFamily,
+                             prompt: "搜索对话")
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
+            if filtered.isEmpty {
+                ContentUnavailableView(
+                    search.isEmpty ? "暂无对话" : "没有找到对话",
+                    systemImage: "bubble.left.and.bubble.right",
+                    description: Text(search.isEmpty ? "点右上角开始一段新对话" : "换个关键词试试"))
+                .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 12) {
                         ForEach(filtered) { conv in
                             row(conv)
                         }
                     }
-                    .listStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 20)
                 }
-            }
-            .liquidGlassScroll()
-            .navigationTitle("历史对话")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, prompt: "搜索对话")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button {
-                        store.newConversation()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                    }
-                    .accessibilityLabel("新对话")
-                }
+                .scrollDismissesKeyboard(.interactively)
             }
         }
         if renaming != nil {
@@ -4075,20 +4114,6 @@ struct HistoryView: View {
         }
         .accessibilityLabel("更多操作")
         }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                deleting = conv
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-            Button {
-                renameText = conv.title
-                renaming = conv
-            } label: {
-                Label("重命名", systemImage: "pencil")
-            }
-            .tint(.orange)
-        }
         .contextMenu {
             Button {
                 renameText = conv.title
@@ -4102,7 +4127,23 @@ struct HistoryView: View {
                 Label("删除", systemImage: "trash")
             }
         }
-        .liquidGlassCardRow(family: conv.labelFamily)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+            shape.fill(.regularMaterial)
+            shape.fill(LinearGradient(
+                colors: [(conv.labelFamily?.primary ?? store.selectedFamily.primary).opacity(0.14),
+                         LiquidGlass.solid.opacity(0.55)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(conv.id == store.currentConversation?.id
+                              ? (conv.labelFamily?.readableTint ?? store.selectedFamily.readableTint).opacity(0.55)
+                              : LiquidGlass.edge, lineWidth: 0.8)
+        }
+        .shadow(color: Color.black.opacity(0.10), radius: 10, y: 4)
     }
 
     private static let metaFormatter: DateFormatter = {
@@ -4689,6 +4730,20 @@ struct ModelPickerView: View {
         NavigationStack {
             ZStack {
                 AmbientBackground(family: family)
+                VStack(spacing: 0) {
+                SheetHeader(title: "选择模型", family: family,
+                            onClose: { dismiss() }) {
+                    if detecting {
+                        ProgressView()
+                    } else {
+                        DeliveryActionButton(
+                            title: "刷新", systemImage: "arrow.clockwise",
+                            family: family, prominent: true) { detect() }
+                            .disabled(!store.currentConfig.isConfigured)
+                            .opacity(store.currentConfig.isConfigured ? 1 : 0.45)
+                            .accessibilityLabel("重新读取模型")
+                    }
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         ModelPickerHero(
@@ -4729,27 +4784,8 @@ struct ModelPickerView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    DeliveryActionButton(title: "关闭", systemImage: "xmark",
-                                         family: family) { dismiss() }
                 }
-                ToolbarItem(placement: .primaryAction) {
-                    if detecting {
-                        ProgressView()
-                    } else {
-                        DeliveryActionButton(
-                            title: "刷新", systemImage: "arrow.clockwise",
-                            family: family, prominent: true) { detect() }
-                            .disabled(!store.currentConfig.isConfigured)
-                            .opacity(store.currentConfig.isConfigured ? 1 : 0.45)
-                            .accessibilityLabel("重新读取模型")
-                    }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
         .overlay(alignment: .bottom) {
             if !toast.isEmpty {
@@ -4879,119 +4915,167 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("appearanceMode") private var appearanceMode = "system"
 
+    // 草图定版：玻璃页眉 + 玻璃卡片分组，不用 insetGrouped List
+    // + 系统导航标题（源码与草图差距大的主因之一）
     var body: some View {
         NavigationStack {
-            List {
-                accountSection
-                modeSection
-                appearanceSection
-                if store.mode == .single {
-                    Section("中转站") {
-                        NavigationLink {
-                            ProviderEditView(family: nil)
-                        } label: {
-                            providerRow(family: nil, config: store.single)
+            ZStack {
+                AmbientBackground(family: store.selectedFamily)
+                VStack(spacing: 0) {
+                    SheetHeader(title: "设置", family: store.selectedFamily,
+                                onClose: { dismiss() })
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 18) {
+                            accountCard
+                            modeCard
+                            appearanceCard
+                            providersCard
                         }
-                        .liquidGlassRow()
-                    }
-                } else {
-                    Section {
-                        ForEach(AIFamily.allCases) { family in
-                            NavigationLink {
-                                ProviderEditView(family: family)
-                            } label: {
-                                providerRow(family: family,
-                                            config: store.providers[family] ?? ProviderConfig())
-                            }
-                            .liquidGlassRow()
-                        }
-                    } header: {
-                        Text("八家 AI")
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 24)
                     }
                 }
             }
-            .listStyle(.insetGrouped)
-            .liquidGlassScroll()
-            .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                }
-            }
+            .toolbar(.hidden, for: .navigationBar)
         }
         .tint(store.selectedFamily.readableTint)
     }
 
-    @ViewBuilder
-    private var accountSection: some View {
-        Section("账号云同步") {
-            if store.isLoggedIn {
-                LabeledContent("账号", value: store.username)
-                    .liquidGlassRow()
-                if !store.syncStatus.isEmpty {
-                    LabeledContent("同步", value: store.syncStatus)
-                        .liquidGlassRow()
+    private func card<Content: View>(_ title: String,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.app(.headline, weight: .bold))
+                .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    shape.fill(.regularMaterial)
+                    shape.fill(LinearGradient(
+                        colors: [store.selectedFamily.primary.opacity(0.14),
+                                 LiquidGlass.solid.opacity(0.55)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
-                LabeledContent("我的数据",
-                               value: "\(store.visibleConversations.count) 段对话 · \(store.messageCount) 条消息 · \(store.artifactCount) 个产物")
-                    .liquidGlassRow()
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24, style: .continuous)
+                        .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+                }
+                .shadow(color: Color.black.opacity(0.10), radius: 12, y: 5)
+        }
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        HStack(spacing: 12) {
+            Text(label).font(.app(.body)).foregroundStyle(.primary)
+            Spacer(minLength: 0)
+            Text(value).font(.app(.subheadline)).foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.vertical, 10)
+    }
+
+    private var accountCard: some View {
+        card("账号云同步") {
+            if store.isLoggedIn {
+                infoRow("账号", store.username)
+                if !store.syncStatus.isEmpty { infoRow("同步", store.syncStatus) }
+                infoRow("我的数据",
+                        "\(store.visibleConversations.count) 段对话 · \(store.messageCount) 条消息 · \(store.artifactCount) 个产物")
                 Button {
                     Task { await store.syncNow() }
                 } label: {
-                    if store.isSyncing {
-                        HStack(spacing: 8) { ProgressView().controlSize(.small); Text("同步中…") }
-                    } else {
-                        Text("立即同步")
+                    HStack(spacing: 8) {
+                        if store.isSyncing { ProgressView().controlSize(.small) }
+                        Text(store.isSyncing ? "同步中…" : "立即同步")
+                            .font(.app(.body, weight: .semibold))
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .disabled(store.isSyncing)
-                .liquidGlassRow()
                 Button("退出登录", role: .destructive) { store.logout() }
-                    .liquidGlassRow()
+                    .font(.app(.body))
+                    .padding(.vertical, 10)
             } else {
                 if !store.syncStatus.isEmpty {
                     Label(store.syncStatus, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.app(.subheadline))
-                        .liquidGlassRow()
+                        .padding(.vertical, 10)
                 }
                 NavigationLink {
                     AccountView()
                 } label: {
-                    Label("登录 / 注册", systemImage: "person.crop.circle")
+                    HStack(spacing: 10) {
+                        Image(systemName: "person.crop.circle")
+                        Text("登录 / 注册").font(.app(.body, weight: .semibold))
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
                 }
-                .liquidGlassRow()
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private var modeSection: some View {
-        Section {
+    private var modeCard: some View {
+        card("模式") {
             Picker("API 模式", selection: modeBinding) {
                 Text("单 API").tag(APIMode.single)
                 Text("多 API").tag(APIMode.multi)
             }
             .pickerStyle(.segmented)
-            .liquidGlassRow()
-        } header: {
-            Text("模式")
-        } footer: {
+            .padding(.vertical, 10)
             Text(store.mode == .single
                  ? "单 API：一个中转站，实时读取模型列表切换。"
                  : "多 API：八家各填各的，聊天页顶部切换。")
+                .font(.app(.footnote)).foregroundStyle(.secondary)
+                .padding(.bottom, 10)
         }
     }
 
-    private var appearanceSection: some View {
-        Section("外观") {
+    private var appearanceCard: some View {
+        card("外观") {
             Picker("深浅色", selection: $appearanceMode) {
                 Text("跟随系统").tag("system")
                 Text("浅色").tag("light")
                 Text("深色").tag("dark")
             }
             .pickerStyle(.segmented)
-            .liquidGlassRow()
+            .padding(.vertical, 10)
+        }
+    }
+
+    private var providersCard: some View {
+        card(store.mode == .single ? "中转站" : "八家 AI") {
+            if store.mode == .single {
+                NavigationLink {
+                    ProviderEditView(family: nil)
+                } label: {
+                    providerRow(family: nil, config: store.single)
+                }
+                .buttonStyle(.plain)
+            } else {
+                ForEach(AIFamily.allCases) { family in
+                    NavigationLink {
+                        ProviderEditView(family: family)
+                    } label: {
+                        providerRow(family: family,
+                                    config: store.providers[family] ?? ProviderConfig())
+                    }
+                    .buttonStyle(.plain)
+                    if family != AIFamily.allCases.last {
+                        Divider().opacity(0.4).padding(.leading, 48)
+                    }
+                }
+            }
         }
     }
 
@@ -5115,8 +5199,7 @@ struct ProviderEditView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
                 if isSheet {
                     ToolbarItem(placement: .cancellationAction) {
@@ -5546,8 +5629,7 @@ struct ModelChoiceList: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.regularMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .tint(glassFamily.readableTint)
         .onAppear { refreshFiltered() }
         .onChange(of: search) { _, _ in refreshFiltered() }
@@ -5688,6 +5770,9 @@ struct ArtifactsView: View {
 
     var body: some View {
         NavigationStack {
+            VStack(spacing: 0) {
+            SheetHeader(title: "全部产物", family: store.selectedFamily,
+                        onClose: { dismiss() })
             Group {
                 if items == nil {
                     VStack(spacing: 12) {
@@ -5709,7 +5794,6 @@ struct ArtifactsView: View {
                     // 左右严格对称；大屏内容封顶 560 居中不拉散。
                     VStack(spacing: 0) {
                         typeNav
-                        Divider().opacity(0.5)
                         ScrollView {
                             LazyVStack(alignment: .center, spacing: 18) {
                                 if shown.isEmpty {
@@ -5741,17 +5825,8 @@ struct ArtifactsView: View {
                 }
             }
             .liquidGlassScroll()
-            .navigationTitle("全部产物")
-            .navigationBarTitleDisplayMode(.inline)
-            // 标题栏常显磨砂遮罩底：下滑时内容从栏下滚过被磨砂挡住，
-            // 标题和关闭按钮可读、不与内容重叠看不清
-            .toolbarBackground(.regularMaterial, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
             }
+            .toolbar(.hidden, for: .navigationBar)
         }
         .tint(store.selectedFamily.readableTint)
         // 打开时收集一次；对话指纹变了（新交付/同步合并/删除）自动刷新，
@@ -5783,12 +5858,17 @@ struct ArtifactsView: View {
         }
         .frame(maxWidth: .infinity)
         .background {
-            Rectangle().fill(.regularMaterial)
-            Rectangle().fill(LiquidGlass.solid)
-            LinearGradient(colors: [store.selectedFamily.primary.opacity(0.14),
-                                    Color.clear],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+            shape.fill(.regularMaterial)
+            shape.fill(LinearGradient(
+                colors: [store.selectedFamily.primary.opacity(0.18),
+                         LiquidGlass.solid.opacity(0.55)],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
         }
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: Color.black.opacity(0.12), radius: 12, y: 5)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
     }
 
     private func typeChip(kind: ArtifactKind?,
