@@ -107,9 +107,23 @@ struct FamilyAvatar: View {
     let family: AIFamily
     var size: CGFloat = 36
     var body: some View {
-        Image(family.assetName)
-            .resizable()
-            .scaledToFill()
+        // 大肥鱼专用大头趴姿头像整张完整显示（contain，不裁切，
+        // 略放大让脸居中，与其他七家大头一样大）；其余七家立绘
+        // 填充裁大头。顶栏胶囊/头像条/气泡/历史/产物/选模型/
+        // API 设置/设置列表统一走这里，处处一致
+        Group {
+            if family == .deepseek {
+                Image(family.assetName)
+                    .resizable()
+                    .scaledToFit()
+                    .scaleEffect(1.05)
+                    .offset(x: size * 0.02, y: size * 0.01)
+            } else {
+                Image(family.assetName)
+                    .resizable()
+                    .scaledToFill()
+            }
+        }
             .frame(width: size, height: size)
             .background(family.tint.opacity(0.24))
             .clipShape(Circle())
@@ -143,6 +157,100 @@ struct MessageFamilyAvatar: View {
             FamilyAvatar(family: family, size: size)
         } else {
             UnknownFamilyAvatar(size: size)
+        }
+    }
+}
+
+/// 模型名美化排版（草图定版）：品牌渐变加粗 + 小圆点分隔 +
+/// 版本号加粗 + Pro/Flash 等档位氛围色小胶囊（flat 时档位只用
+/// 氛围色加粗、不套胶囊，用于气泡/设置等小尺寸处）。
+/// 显示层美化不改保存/调用，原始 id 仍在无障碍标签与搜索里。
+struct ModelNameView: View {
+    let model: String
+    var family: AIFamily? = nil
+    var fontSize: CGFloat = 15
+    var flat = false
+    /// 单行紧凑（顶栏胶囊）：长名字缩小字号完整显示不截断；
+    /// 非紧凑时流式换行完整显示
+    var compact = false
+
+    private var resolvedFamily: AIFamily? {
+        family ?? AIFamily.matching(modelID: model)
+    }
+    private var primary: Color { resolvedFamily?.tint ?? Color(.systemGray) }
+    private var secondary: Color { resolvedFamily?.secondary ?? Color(.systemGray4) }
+    private var readable: Color { resolvedFamily?.readableTint ?? Color(.systemGray) }
+
+    var body: some View {
+        Group {
+            if compact {
+                HStack(spacing: 4) { parts }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
+            } else {
+                FlowLayout(spacing: 4, lineSpacing: 3) { parts }
+            }
+        }
+        .accessibilityLabel(prettyModelText(model))
+    }
+
+    @ViewBuilder
+    private var parts: some View {
+        ForEach(Array(modelNameParts(model).enumerated()), id: \.offset) { index, part in
+            if index == 1 {
+                Circle()
+                    .fill(readable.opacity(0.55))
+                    .frame(width: 3.5, height: 3.5)
+            }
+            partView(part)
+        }
+    }
+
+    @ViewBuilder
+    private func partView(_ part: ModelNamePart) -> some View {
+        switch part.kind {
+        case .brand:
+            Text(part.text)
+                .font(.system(size: fontSize, weight: .heavy, design: .rounded))
+                .foregroundStyle(LinearGradient(
+                    colors: [readable, secondary],
+                    startPoint: .leading, endPoint: .trailing))
+                .fixedSize(horizontal: true, vertical: false)
+        case .family:
+            Text(part.text)
+                .font(.system(size: fontSize, weight: .semibold, design: .rounded))
+                .foregroundStyle(.primary.opacity(0.88))
+                .fixedSize(horizontal: true, vertical: false)
+        case .version:
+            Text(part.text)
+                .font(.system(size: fontSize, weight: .heavy, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: true, vertical: false)
+        case .tag:
+            if flat {
+                Text(part.text)
+                    .font(.system(size: fontSize, weight: .bold, design: .rounded))
+                    .foregroundStyle(readable)
+                    .fixedSize(horizontal: true, vertical: false)
+            } else {
+                Text(part.text.uppercased())
+                    .font(.system(size: fontSize * 0.66, weight: .heavy, design: .rounded))
+                    .tracking(0.6)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, fontSize * 0.45)
+                    .padding(.vertical, fontSize * 0.16)
+                    .background {
+                        Capsule().fill(LinearGradient(
+                            colors: [primary, secondary],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Capsule().fill(LinearGradient(
+                            colors: [Color.white.opacity(0.35), Color.clear],
+                            startPoint: .top, endPoint: .center))
+                    }
+                    .shadow(color: primary.opacity(0.35), radius: 3, y: 1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
     }
 }
@@ -265,6 +373,18 @@ struct AmbientBackground: View, Equatable {
                 colors: [family.secondary.opacity(colorScheme == .dark ? 0.26 : 0.16),
                          Color.clear],
                 center: .bottomTrailing, startRadius: 0, endRadius: 460)
+            // 背景氛围立绘保留全身（大肥鱼用全身素材，不用大头头像）：
+            // 右下角淡显，静态图层不参与滚动重绘
+            Image(family.backgroundAssetName)
+                .resizable()
+                .scaledToFit()
+                .frame(height: 340)
+                .opacity(colorScheme == .dark ? 0.16 : 0.13)
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .bottomTrailing)
+                .offset(x: 36, y: 24)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
         .ignoresSafeArea()
     }
@@ -296,28 +416,18 @@ struct LiquidGlassSheetBackground: View {
 
 private struct LiquidGlassSheetModifier: ViewModifier {
     let family: AIFamily
-    /// 内容自身已铺满不透明背景时可为 true：跳过整屏 regularMaterial
-    /// 磨砂（被内容完全盖住，只是白白多一层全屏模糊拖慢转场），
-    /// 外观与原先一致。
-    var opaqueContent: Bool = false
     func body(content: Content) -> some View {
         content
             .presentationCornerRadius(32)
             .presentationDragIndicator(.visible)
-            .presentationBackground {
-                if opaqueContent {
-                    Color(.systemBackground)
-                } else {
-                    LiquidGlassSheetBackground(family: family)
-                }
-            }
+            .presentationBackground { LiquidGlassSheetBackground(family: family) }
     }
 }
 
 extension View {
     /// 所有弹窗 sheet 统一液态玻璃：大圆角 + 抓手 + 玻璃背景
-    func liquidGlassSheet(family: AIFamily, opaqueContent: Bool = false) -> some View {
-        modifier(LiquidGlassSheetModifier(family: family, opaqueContent: opaqueContent))
+    func liquidGlassSheet(family: AIFamily) -> some View {
+        modifier(LiquidGlassSheetModifier(family: family))
     }
     /// sheet 内的 List/Form：隐藏系统底色，让玻璃背景透出来。
     /// 导航栏不许隐藏背景：下滑时标题栏要有磨砂遮罩底，文字才可读、
@@ -597,6 +707,43 @@ struct LiquidGlassIconButton: View {
     }
 }
 
+/// 右上角设置图标：渐变齿轮，颜色跟随当前 AI 氛围色，按下转一下
+struct GradientGearButton: View {
+    let family: AIFamily
+    let action: () -> Void
+    @State private var rotation: Double = 0
+    var body: some View {
+        Button {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+                rotation += 50
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { action() }
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(LinearGradient(
+                    colors: [family.primary, family.secondary],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                .rotationEffect(.degrees(rotation))
+                .shadow(color: family.primary.opacity(0.45), radius: 4, y: 2)
+                .frame(width: 38, height: 38)
+                .background {
+                    Circle().fill(LiquidGlass.solid)
+                    Circle().fill(LinearGradient(
+                        colors: [family.primary.opacity(0.26), Color.clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                .overlay {
+                    Circle().strokeBorder(family.readableTint.opacity(0.45),
+                                          lineWidth: 0.8)
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("设置")
+    }
+}
+
 // MARK: - 主界面
 
 /// 消息列表底部哨兵在滚动坐标系里的位置（判断主人是不是滑回了底部）
@@ -623,6 +770,8 @@ struct ContentView: View {
     @State private var toast = ""
     @State private var toastTask: Task<Void, Never>?
     @FocusState private var composerFocused: Bool
+    /// 深浅色：system 跟随系统 / light 浅色 / dark 深色（设置页切换）
+    @AppStorage("appearanceMode") private var appearanceMode = "system"
     @Environment(\.scenePhase) private var scenePhase
     /// 流式跟随开关：在底部/接近底部时自动跟随输出；
     /// 主人往上滑离开底部就关掉、自由查看，滑回底部再打开。
@@ -687,9 +836,7 @@ struct ContentView: View {
             NavigationStack {
                 ProviderEditView(family: family, isSheet: true)
             }
-            // ProviderEditView 自带整屏 AmbientBackground（不透明），
-            // 无需再叠整屏磨砂 sheet 背景
-            .liquidGlassSheet(family: family, opaqueContent: true)
+            .liquidGlassSheet(family: family)
             .tint(family.readableTint)
         }
         // 产物角标：对话指纹变化或生成结束时后台收集一次；
@@ -706,9 +853,11 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.syncOnForeground() }
         }
+        .preferredColorScheme(appearanceMode == "dark" ? .dark
+                              : appearanceMode == "light" ? .light : nil)
     }
 
-    // MARK: 工具栏（系统导航栏，不自绘胶囊）
+    // MARK: 工具栏（草图定版：历史 | 模型胶囊 | 全部产物角标 + 渐变齿轮）
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
@@ -716,7 +865,73 @@ struct ContentView: View {
             LiquidGlassIconButton(systemImage: "list.bullet",
                                   family: store.selectedFamily,
                                   label: "历史对话") { showHistory = true }
-            // 一键查看所有产物：专属产物页（全部对话交付物汇总）
+        }
+        ToolbarItem(placement: .principal) {
+            // 顶部模型胶囊：无硬边横线/内高光线/描边圈，只有氛围色
+            // 渐变玻璃 + 柔和外阴影；倍率徽章收进胶囊内右侧，
+            // 思考强度在其下；长模型名缩小字号完整显示不截断
+            Button { showModels = true } label: {
+                HStack(spacing: 8) {
+                    FamilyAvatar(family: store.selectedFamily, size: 36)
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 4) {
+                            Text(store.selectedFamily.nickname)
+                                .font(.app(.headline, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text(store.selectedFamily.originalName)
+                                .font(.app(.caption2))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if store.currentModel.isEmpty {
+                            Text("未选模型")
+                                .font(.app(.caption))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            ModelNameView(model: store.currentModel,
+                                          family: store.selectedFamily,
+                                          fontSize: 12.5, compact: true)
+                        }
+                    }
+                    VStack(alignment: .center, spacing: 3) {
+                        RatioBadge(ratio: store.currentConfig.currentRatio,
+                                   compact: true)
+                        HStack(spacing: 2) {
+                            Text("思考 \(store.currentThinkingEffort?.label ?? "默认")")
+                                .font(.app(.caption2, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(store.selectedFamily.readableTint)
+                        }
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 11)
+                .padding(.vertical, 5)
+                .background {
+                    let shape = Capsule(style: .continuous)
+                    shape.fill(.regularMaterial)
+                    shape.fill(LinearGradient(
+                        colors: [store.selectedFamily.primary.opacity(0.30),
+                                 LiquidGlass.solid.opacity(0.55),
+                                 store.selectedFamily.secondary.opacity(0.16)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
+                .shadow(color: store.selectedFamily.primary.opacity(0.22),
+                        radius: 7, y: 3)
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("选择模型，\(store.currentModel.isEmpty ? "未选模型" : prettyModelText(store.currentModel))")
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            // 全部产物带数量角标；新对话在历史抽屉右上角
             ZStack(alignment: .topTrailing) {
                 LiquidGlassIconButton(systemImage: "square.stack.3d.up",
                                       family: store.selectedFamily,
@@ -741,46 +956,7 @@ struct ContentView: View {
                         .accessibilityHidden(true)
                 }
             }
-        }
-        ToolbarItem(placement: .principal) {
-            Button { showModels = true } label: {
-                HStack(spacing: 8) {
-                    FamilyAvatar(family: store.selectedFamily, size: 30)
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 3) {
-                            Text(store.selectedFamily.nickname)
-                                .font(.app(.headline, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(store.selectedFamily.readableTint)
-                        }
-                        Text(store.currentModel.isEmpty ? "未选模型" : dispModel(store.currentModel))
-                            .font(.app(.caption))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.leading, 5)
-                .padding(.trailing, 12)
-                .padding(.vertical, 4)
-                .liquidGlass(family: store.selectedFamily, cornerRadius: 999)
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("选择模型")
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            LiquidGlassIconButton(systemImage: "square.and.pencil",
-                                  family: store.selectedFamily,
-                                  label: "新对话") {
-                store.newConversation()
-                composerFocused = true
-            }
-            LiquidGlassIconButton(systemImage: "gearshape",
-                                  family: store.selectedFamily,
-                                  label: "设置") { showSettings = true }
+            GradientGearButton(family: store.selectedFamily) { showSettings = true }
         }
     }
 
@@ -809,11 +985,7 @@ struct ContentView: View {
                             MessageRow(message: message,
                                        generationStartedAt: message.id == store.generatingID
                                            ? store.generationStartedAt : nil,
-                                       codeAutoFollow: followBottom,
-                                       liveStream: store.liveStream,
-                                       onStreamGrow: message.id == store.generatingID
-                                           ? { newCount in handleStreamGrowth(newCount, proxy: proxy) }
-                                           : nil)
+                                       codeAutoFollow: followBottom)
                                 .equatable()
                                 .id(message.id)
                         }
@@ -823,10 +995,8 @@ struct ContentView: View {
                             handoverDivider(pending, pending: true)
                                 .id("handover-pending")
                         }
-                        if store.isSending, store.generatingID != nil {
-                            TypingIndicatorRow(session: store.liveStream,
-                                               family: messages.last?.resolvedFamily)
-                                .id("typing")
+                        if store.isSending, messages.last?.content.isEmpty == true {
+                            typingRow.id("typing")
                         }
                         if let continueID = store.continueMessageID, !store.isSending,
                            messages.contains(where: { $0.id == continueID }) {
@@ -880,6 +1050,45 @@ struct ContentView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            // 回最新：上滑离开底部后出现，点一下恢复跟随并滚到底
+            .overlay(alignment: .bottomTrailing) {
+                if !followBottom, !messages.isEmpty {
+                    Button {
+                        followBottom = true
+                        scrollToBottom(proxy)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down")
+                                .font(.footnote.weight(.bold))
+                            Text("回最新")
+                                .font(.app(.footnote, weight: .bold))
+                        }
+                        .foregroundStyle(store.selectedFamily.onTint)
+                        .padding(.horizontal, 14)
+                        .frame(height: 36)
+                        .background {
+                            Capsule().fill(LinearGradient(
+                                colors: [store.selectedFamily.primary,
+                                         store.selectedFamily.secondary],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                            Capsule().fill(LinearGradient(
+                                colors: [Color.white.opacity(0.30), Color.clear],
+                                startPoint: .top, endPoint: .center))
+                        }
+                        .overlay {
+                            Capsule().strokeBorder(Color.white.opacity(0.50), lineWidth: 0.8)
+                        }
+                        .shadow(color: store.selectedFamily.primary.opacity(0.35),
+                                radius: 8, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 12)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .accessibilityLabel("回最新")
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: followBottom)
             // 主人往上滑（手指下拖看历史）立刻停掉自动跟随，自由查看；
             // 生成中再多新内容也不许把视图拽走。往下滑回底部由哨兵恢复跟随。
             .simultaneousGesture(
@@ -927,7 +1136,18 @@ struct ContentView: View {
                 if followBottom { scrollToBottom(proxy) }
             }
             .onChange(of: messages.last?.content.utf8.count ?? 0) { _, newCount in
-                handleStreamGrowth(newCount, proxy: proxy)
+                // 跟随底部主要靠 defaultScrollAnchor(.bottom) 由系统
+                // 在布局时钉住（见下方），不再每批刷新都 scrollTo
+                // 强制整表布局；这里只做低频纠偏：内容涨了 600 字节
+                // 或距上次纠偏超过 150ms 才补滚一次。
+                guard store.isSending, followBottom else { return }
+                let now = Date()
+                if newCount - lastFollowScrollCount >= 600
+                    || now.timeIntervalSince(lastFollowScrollAt) > 0.15 {
+                    lastFollowScrollCount = newCount
+                    lastFollowScrollAt = now
+                    scrollToBottom(proxy, animated: false)
+                }
             }
             .onChange(of: store.selectedConversationID) { _, _ in
                 // 换一段对话从底部看起
@@ -1008,20 +1228,6 @@ struct ContentView: View {
         }
         .frame(maxWidth: .infinity)
         .accessibilityLabel(text)
-    }
-
-    /// 流式正文增长的滚动纠偏（由 LiveMessageContent 回调，主界面不随每批重算）：
-    /// 跟随底部主要靠 defaultScrollAnchor(.bottom)，这里只在内容涨了 600 字节
-    /// 或距上次纠偏超过 150ms 时低频补滚一次。
-    private func handleStreamGrowth(_ newCount: Int, proxy: ScrollViewProxy) {
-        guard store.isSending, followBottom else { return }
-        let now = Date()
-        if newCount - lastFollowScrollCount >= 600
-            || now.timeIntervalSince(lastFollowScrollAt) > 0.15 {
-            lastFollowScrollCount = newCount
-            lastFollowScrollAt = now
-            scrollToBottom(proxy, animated: false)
-        }
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -1321,10 +1527,6 @@ struct MessageRow: View, Equatable {
     var generationStartedAt: Date? = nil
     /// 聊天列表是否在跟随底部（代码区内部跟随与之同步）
     var codeAutoFollow: Bool = true
-    /// 生成中实时正文的独立发布通道（只让当前气泡重绘，不刷新整页）
-    var liveStream: StreamingSession? = nil
-    /// 流式正文增长回调（用于节流跟随滚动，不经过主界面重算）
-    var onStreamGrow: ((Int) -> Void)? = nil
 
     /// 固定身份：只认这条消息自己的 family，缺了只按它自己的 model 推断；
     /// 都没有为 nil（通用 AI 显示）。切换当前 AI/模型、刷新、重开对话都不变。
@@ -1381,11 +1583,8 @@ struct MessageRow: View, Equatable {
                             .layoutPriority(1)
                         thinkingBadge
                         if let model = message.model, !model.isEmpty {
-                            Text(dispModel(model))
-                                .font(.app(.caption))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            ModelNameView(model: model, family: family,
+                                          fontSize: 12, flat: true, compact: true)
                                 .layoutPriority(-1)
                         }
                         durationLabel
@@ -1393,13 +1592,7 @@ struct MessageRow: View, Equatable {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Group {
-                        if generationStartedAt != nil, let liveStream {
-                            // 生成中由独立观察盒驱动正文刷新，父视图不跟着每批重算
-                            LiveMessageContent(session: liveStream,
-                                               family: family,
-                                               codeAutoFollow: codeAutoFollow,
-                                               onGrow: onStreamGrow)
-                        } else if message.content.isEmpty {
+                        if message.content.isEmpty {
                             ProgressView().controlSize(.small)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 4)
@@ -1563,50 +1756,6 @@ final class RichSegmentCache {
     }
 }
 
-/// 生成中的实时正文：只观察 StreamingSession，流式每批仅重绘本气泡。
-struct LiveMessageContent: View {
-    @ObservedObject var session: StreamingSession
-    let family: AIFamily?
-    let codeAutoFollow: Bool
-    var onGrow: ((Int) -> Void)? = nil
-
-    var body: some View {
-        Group {
-            if session.text.isEmpty {
-                ProgressView().controlSize(.small)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 4)
-            } else {
-                RichContentView(text: session.text, family: family,
-                                messageID: session.msgID,
-                                codeAutoFollow: codeAutoFollow)
-            }
-        }
-        .onChange(of: session.text.utf8.count) { _, newCount in
-            onGrow?(newCount)
-        }
-    }
-}
-
-/// 等待首字的占位行：独立观察 liveStream，首字到达自动消失，
-/// 不需要整个主界面跟着流式发布刷新。
-struct TypingIndicatorRow: View {
-    @ObservedObject var session: StreamingSession
-    let family: AIFamily?
-
-    var body: some View {
-        if session.text.isEmpty {
-            HStack(alignment: .top, spacing: 10) {
-                MessageFamilyAvatar(family: family, size: 30)
-                ProgressView()
-                    .controlSize(.small)
-                    .padding(.top, 6)
-                Spacer()
-            }
-        }
-    }
-}
-
 struct RichContentView: View {
     let text: String
     let family: AIFamily?
@@ -1621,7 +1770,7 @@ struct RichContentView: View {
                 .segments(messageID: messageID, text: text).enumerated()),
                     id: \.offset) { _, segment in
                 switch segment {
-                case .text(let s): TextWithMedia(text: s)
+                case .text(let s): TextWithMedia(text: s, family: family)
                 case .code(let lang, let code):
                     CodeBlockView(lang: lang, code: code, family: family,
                                   autoFollow: codeAutoFollow)
@@ -1692,6 +1841,7 @@ final class ParagraphBox {
 
 struct TextWithMedia: View {
     let text: String
+    var family: AIFamily? = nil
     /// URL 增量提取盒：流式追加只扫新增尾巴（带 256 字重叠防链接
     /// 被切在边界上），不每帧正则扫全文
     @State private var urlBox = URLIncrementalBox()
@@ -1704,7 +1854,7 @@ struct TextWithMedia: View {
                 paragraph.equatable()
             }
             ForEach(urlBox.urls(in: text), id: \.absoluteString) { url in
-                MediaRow(url: url)
+                MediaRow(url: url, family: family)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
@@ -1796,6 +1946,548 @@ final class RemoteImageCache: @unchecked Sendable {
     }
 }
 
+
+// MARK: - 文件大小 / 保存下载（草图定版）
+
+/// 远程文件大小缓存：HEAD 查 Content-Length，查不到不显示不编造
+final class FileSizeCache: @unchecked Sendable {
+    static let shared = FileSizeCache()
+    private let lock = NSLock()
+    private var cache: [String: Int] = [:]
+    func cached(_ url: URL) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        return cache[url.absoluteString]
+    }
+    func size(for url: URL) async -> Int? {
+        if let hit = cached(url) { return hit > 0 ? hit : nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 15
+        var bytes = 0
+        if let (_, response) = try? await URLSession.shared.data(for: req),
+           response.expectedContentLength > 0 {
+            bytes = Int(response.expectedContentLength)
+        }
+        lock.lock(); cache[url.absoluteString] = bytes; lock.unlock()
+        return bytes > 0 ? bytes : nil
+    }
+}
+
+/// 文件大小胶囊：已知字节数直接显示；远程链接 HEAD 查到才显示
+struct FileSizeChip: View {
+    var bytes: Int = 0
+    var url: URL? = nil
+    var family: AIFamily? = nil
+    @State private var remoteBytes = 0
+    private var shown: Int { bytes > 0 ? bytes : remoteBytes }
+    var body: some View {
+        Group {
+            if shown > 0 {
+                DeliveryCapsule(text: fmtFileSize(shown), systemImage: "doc",
+                                family: family, filled: false)
+            }
+        }
+        .task(id: url?.absoluteString ?? "") {
+            guard bytes <= 0, let url else { return }
+            if let hit = FileSizeCache.shared.cached(url) {
+                remoteBytes = hit
+            } else if let got = await FileSizeCache.shared.size(for: url) {
+                remoteBytes = got
+            }
+        }
+    }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+/// 保存/下载合并为一个按钮（保存图片/视频与下载功能相同，只保留一个）：
+/// 下载到临时文件后弹系统分享面板，可存相册/文件/转发
+struct SaveDownloadButton: View {
+    var url: URL? = nil
+    var code: String? = nil
+    var filename: String = "交付文件"
+    var family: AIFamily? = nil
+    var prominent = false
+    @State private var busy = false
+    @State private var failed = false
+    @State private var shareFile: ShareFile? = nil
+
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+
+    var body: some View {
+        Button { save() } label: {
+            HStack(spacing: 5) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: failed ? "exclamationmark.triangle"
+                                      : "arrow.down.circle")
+                        .font(.footnote.weight(.semibold))
+                }
+                Text(busy ? "下载中…" : failed ? "失败，点重试" : "保存/下载")
+                    .font(.app(.subheadline, weight: .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(prominent ? (family?.onTint ?? Color.white) : Color.primary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .background {
+                if prominent {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [primary, secondary],
+                                             startPoint: .topLeading,
+                                             endPoint: .bottomTrailing))
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LiquidGlass.solidMuted)
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(prominent ? Color.white.opacity(0.45)
+                                            : LiquidGlass.edge, lineWidth: 0.7)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .sheet(item: $shareFile) { file in
+            ShareSheet(items: [file.url])
+        }
+        .accessibilityLabel("保存或下载")
+    }
+
+    private func safeFilename() -> String {
+        let bad = CharacterSet(charactersIn: "/\\:?%*|\"<>")
+        var name = filename.components(separatedBy: bad).joined(separator: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { name = "交付文件" }
+        if (name as NSString).pathExtension.isEmpty {
+            if let ext = url?.pathExtension, !ext.isEmpty {
+                name += "." + ext
+            } else if code != nil {
+                name += ".html"
+            }
+        }
+        return String(name.prefix(80))
+    }
+
+    private func save() {
+        guard !busy else { return }
+        busy = true
+        failed = false
+        let name = safeFilename()
+        Task { @MainActor in
+            do {
+                let data: Data
+                if let code {
+                    data = Data(code.utf8)
+                } else if let url {
+                    let (got, response) = try await URLSession.shared.data(from: url)
+                    if let http = response as? HTTPURLResponse,
+                       !(200..<300).contains(http.statusCode) {
+                        throw APIError.http(status: http.statusCode, body: "")
+                    }
+                    data = got
+                } else {
+                    throw APIError.emptyReply
+                }
+                let dest = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(name)
+                try data.write(to: dest, options: .atomic)
+                shareFile = ShareFile(url: dest)
+            } catch {
+                failed = true
+            }
+            busy = false
+        }
+    }
+}
+
+struct ShareFile: Identifiable {
+    let url: URL
+    var id: String { url.absoluteString }
+}
+
+// MARK: - 自制液态玻璃视频播放器（草图定版）
+// 上方无任何控制，只留底部一条控制条（播放/暂停、可拖进度、
+// 时间、静音）；播放中控制条自动收起，点画面暂停/播放，
+// 播完底部按钮变重播。对话卡、全部产物卡、全屏同一套。
+
+struct PlayerLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    func makeUIView(context: Context) -> PlayerUIView {
+        let view = PlayerUIView()
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspectFill
+        view.backgroundColor = .black
+        return view
+    }
+    func updateUIView(_ view: PlayerUIView, context: Context) {
+        if view.playerLayer.player !== player {
+            view.playerLayer.player = player
+        }
+    }
+    final class PlayerUIView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+}
+
+struct LiquidGlassVideoPlayer: View {
+    let url: URL
+    var family: AIFamily? = nil
+    var autoPlay = false
+    var cornerRadius: CGFloat = AppLayout.previewRadius
+
+    @State private var player: AVPlayer
+    @State private var playing = false
+    @State private var muted = false
+    @State private var current: Double = 0
+    @State private var duration: Double = 0
+    @State private var ended = false
+    @State private var showControls = true
+    @State private var hideTask: Task<Void, Never>? = nil
+    @State private var timeObserver: Any? = nil
+    @State private var scrubbing = false
+
+    init(url: URL, family: AIFamily? = nil, autoPlay: Bool = false,
+         cornerRadius: CGFloat = AppLayout.previewRadius) {
+        self.url = url
+        self.family = family
+        self.autoPlay = autoPlay
+        self.cornerRadius = cornerRadius
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+
+    private func fmtTime(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
+        return "\(total / 60):\(String(format: "%02d", total % 60))"
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black
+            PlayerLayerView(player: player)
+                .contentShape(Rectangle())
+                .onTapGesture { togglePlay() }
+            if showControls || !playing {
+                controlBar
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .animation(.easeInOut(duration: 0.25), value: showControls)
+        .onAppear(perform: start)
+        .onDisappear(perform: stop)
+    }
+
+    private var controlBar: some View {
+        HStack(spacing: 10) {
+            Button { togglePlay() } label: {
+                Image(systemName: ended ? "arrow.counterclockwise"
+                                  : playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(family?.onTint ?? Color.white)
+                    .frame(width: 38, height: 38)
+                    .background {
+                        Circle().fill(LinearGradient(
+                            colors: [primary, secondary],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Circle().fill(LinearGradient(
+                            colors: [Color.white.opacity(0.32), Color.clear],
+                            startPoint: .top, endPoint: .center))
+                    }
+                    .overlay {
+                        Circle().strokeBorder(Color.white.opacity(0.50), lineWidth: 0.8)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ended ? "重播" : playing ? "暂停" : "播放")
+
+            Slider(value: Binding(
+                get: { min(current, max(duration, 0)) },
+                set: { newValue in
+                    current = newValue
+                    player.seek(to: CMTime(seconds: newValue, preferredTimescale: 600),
+                                toleranceBefore: .zero, toleranceAfter: .zero)
+                    if ended, newValue < duration - 0.3 { ended = false }
+                }), in: 0...max(duration, 0.1)) { editing in
+                scrubbing = editing
+                if editing { showControls = true; hideTask?.cancel() }
+                else { scheduleHide() }
+            }
+            .tint(family?.readableTint ?? Color.white)
+            .accessibilityLabel("播放进度")
+
+            Text("\(fmtTime(current)) / \(fmtTime(duration))")
+                .font(.system(size: 11.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.94))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                muted.toggle()
+                player.isMuted = muted
+                scheduleHide()
+            } label: {
+                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.white.opacity(0.14)))
+                    .overlay {
+                        Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(muted ? "取消静音" : "静音")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+            shape.fill(.ultraThinMaterial)
+            shape.fill(Color.black.opacity(0.42))
+            shape.fill(LinearGradient(
+                colors: [Color.white.opacity(0.20), Color.clear],
+                startPoint: .top, endPoint: .center))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+    }
+
+    private func start() {
+        if timeObserver == nil {
+            timeObserver = player.addPeriodicTimeObserver(
+                forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+                queue: .main) { time in
+                if !scrubbing { current = time.seconds }
+                if let d = player.currentItem?.duration, d.isNumeric, d.seconds > 0 {
+                    duration = d.seconds
+                    if time.seconds >= d.seconds - 0.25, player.rate == 0, playing {
+                        playing = false
+                        ended = true
+                        showControls = true
+                        hideTask?.cancel()
+                    }
+                }
+            }
+        }
+        if autoPlay { play() }
+    }
+
+    private func stop() {
+        player.pause()
+        playing = false
+        hideTask?.cancel()
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+    }
+
+    private func play() {
+        if ended {
+            player.seek(to: .zero)
+            current = 0
+            ended = false
+        }
+        player.play()
+        playing = true
+        scheduleHide()
+    }
+
+    private func togglePlay() {
+        if playing {
+            player.pause()
+            playing = false
+            showControls = true
+            hideTask?.cancel()
+        } else {
+            play()
+        }
+    }
+
+    /// 播放中控制条自动收起（约 2.5 秒无操作）
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard playing else { showControls = true; return }
+        showControls = true
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled, playing, !scrubbing else { return }
+            showControls = false
+        }
+    }
+}
+
+// MARK: - 语音波形播放器（点播放波形与剩余时间同步）
+
+struct AudioWaveformPlayer: View {
+    let url: URL
+    var title: String = ""
+    var family: AIFamily? = nil
+
+    @State private var player: AVPlayer
+    @State private var playing = false
+    @State private var current: Double = 0
+    @State private var duration: Double = 0
+    @State private var timeObserver: Any? = nil
+
+    init(url: URL, title: String = "", family: AIFamily? = nil) {
+        self.url = url
+        self.title = title
+        self.family = family
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
+    private var readable: Color { family?.readableTint ?? Color(.systemGray) }
+    private var progress: Double {
+        duration > 0 ? min(1, max(0, current / duration)) : 0
+    }
+    private var remainingText: String {
+        let remain = max(0, duration - current)
+        let total = Int(remain.rounded())
+        return "-\(total / 60):\(String(format: "%02d", total % 60))"
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button { toggle() } label: {
+                Image(systemName: playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(family?.onTint ?? Color.white)
+                    .frame(width: 46, height: 46)
+                    .background {
+                        Circle().fill(LinearGradient(
+                            colors: [primary, secondary],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                        Circle().fill(LinearGradient(
+                            colors: [Color.white.opacity(0.32), Color.clear],
+                            startPoint: .top, endPoint: .center))
+                    }
+                    .overlay {
+                        Circle().strokeBorder(Color.white.opacity(0.50), lineWidth: 0.8)
+                    }
+                    .shadow(color: primary.opacity(0.35), radius: 7, y: 3)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(playing ? "暂停语音" : "播放语音")
+
+            VStack(alignment: .leading, spacing: 4) {
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.app(.subheadline, weight: .semibold))
+                        .lineLimit(1)
+                }
+                waveform
+            }
+            Text(duration > 0 ? remainingText : "--:--")
+                .font(.system(size: 12, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(LiquidGlass.solidMuted,
+                    in: RoundedRectangle(cornerRadius: AppLayout.previewRadius,
+                                         style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                .strokeBorder(LiquidGlass.edge, lineWidth: 0.7)
+        }
+        .onAppear(perform: start)
+        .onDisappear(perform: stop)
+    }
+
+    private var waveform: some View {
+        GeometryReader { geo in
+            HStack(alignment: .center, spacing: 2.5) {
+                ForEach(0..<32, id: \.self) { i in
+                    let fraction = Double(i) / 32
+                    Capsule()
+                        .fill(fraction <= progress ? readable
+                              : Color.secondary.opacity(0.35))
+                        .frame(width: max(2, (geo.size.width - 31 * 2.5) / 32),
+                               height: 6 + 22 * abs(sin(Double(i) * 1.7 + 0.6)))
+                }
+            }
+            .frame(height: 34, alignment: .center)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+                guard duration > 0, geo.size.width > 0 else { return }
+                let fraction = min(1, max(0, value.location.x / geo.size.width))
+                let target = fraction * duration
+                current = target
+                player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero)
+            })
+        }
+        .frame(height: 34)
+        .accessibilityLabel("语音进度")
+    }
+
+    private func start() {
+        guard timeObserver == nil else { return }
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+            queue: .main) { time in
+            current = time.seconds
+            if let d = player.currentItem?.duration, d.isNumeric, d.seconds > 0 {
+                duration = d.seconds
+                if time.seconds >= d.seconds - 0.15, player.rate == 0, playing {
+                    playing = false
+                }
+            }
+        }
+    }
+
+    private func stop() {
+        player.pause()
+        playing = false
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+    }
+
+    private func toggle() {
+        if playing {
+            player.pause()
+            playing = false
+        } else {
+            if duration > 0, current >= duration - 0.2 {
+                player.seek(to: .zero)
+                current = 0
+            }
+            player.play()
+            playing = true
+        }
+    }
+}
+
 struct DownsampledRemoteImage: View {
     let url: URL
     var maxPixel: CGFloat = 900
@@ -1826,98 +2518,72 @@ struct DownsampledRemoteImage: View {
 
 struct MediaRow: View {
     let url: URL
+    var family: AIFamily? = nil
     @State private var showFullImage = false
     @State private var showFullVideo = false
-    /// 播放器只建一次：以前写在 body 里，每次重绘都新建 AVPlayer，
-    /// 流式输出时气泡每帧重绘就每帧新建播放器，必掉帧
-    @State private var player: AVPlayer? = nil
     private var ext: String { url.pathExtension.lowercased() }
-
-    private func ensurePlayer() -> AVPlayer {
-        if let player { return player }
-        let created = AVPlayer(url: url)
-        player = created
-        return created
-    }
 
     var body: some View {
         Group {
-            if ["png", "jpg", "jpeg", "webp", "gif", "bmp"].contains(ext) {
+            if ["png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif"].contains(ext) {
                 DownsampledRemoteImage(url: url, maxPixel: 780, placeholderHeight: 140)
-                .frame(maxWidth: .infinity, maxHeight: 260, alignment: .center)
+                .frame(maxWidth: .infinity, maxHeight: 300, alignment: .center)
                 .background(LiquidGlass.solidMuted)
                 .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
+                .overlay(alignment: .bottomLeading) {
+                    FileSizeChip(url: url, family: family).padding(8)
+                }
                 .onTapGesture { showFullImage = true }
                 .fullScreenCover(isPresented: $showFullImage) {
-                    ZoomableImageView(url: url) { showFullImage = false }
+                    ZoomableImageView(url: url, family: family) { showFullImage = false }
                 }
             } else if ["mp4", "mov", "m4v", "webm"].contains(ext) {
-                Group {
-                    if let player {
-                        VideoPlayer(player: player)
-                    } else {
-                        ZStack {
-                            Color.black.opacity(0.85)
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 48))
-                                .foregroundStyle(.white.opacity(0.9))
-                        }
-                        .onTapGesture { ensurePlayer().play() }
-                        .accessibilityLabel("播放视频")
-                    }
-                }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 200)
-                    .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
-                    .overlay(alignment: .topTrailing) {
-                        Button { showFullVideo = true } label: {
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 34, height: 34)
-                                .background { Circle().fill(Color.black.opacity(0.45)) }
-                        }
-                        .padding(8)
-                        .accessibilityLabel("全屏放大查看视频")
-                    }
-                .fullScreenCover(isPresented: $showFullVideo) {
-                    ZoomableVideoView(url: url) { showFullVideo = false }
-                }
-                .onDisappear { player?.pause() }
-            } else if ["mp3", "wav", "m4a", "aac", "ogg"].contains(ext) {
-                Group {
-                    if let player {
-                        VideoPlayer(player: player)
-                    } else {
-                        Button { ensurePlayer().play() } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 30))
-                                Text(url.lastPathComponent.isEmpty ? "播放音频" : url.lastPathComponent)
-                                    .font(.app(.subheadline))
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
+                // 自制液态玻璃播放器：上方无控制，只留底部一条控制条；
+                // 右下角全屏钮在控制条上方不遮挡（点画面暂停/播放）
+                ZStack(alignment: .bottomTrailing) {
+                    LiquidGlassVideoPlayer(url: url, family: family)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 240)
+                    Button { showFullVideo = true } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background { Circle().fill(Color.black.opacity(0.45)) }
+                            .overlay {
+                                Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
                             }
-                            .padding(.horizontal, 12)
-                            .frame(height: 56)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 64)
+                    .accessibilityLabel("全屏放大查看视频")
                 }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
-                    .onDisappear { player?.pause() }
+                .overlay(alignment: .topLeading) {
+                    FileSizeChip(url: url, family: family).padding(8)
+                }
+                .fullScreenCover(isPresented: $showFullVideo) {
+                    ZoomableVideoView(url: url, family: family) { showFullVideo = false }
+                }
+            } else if ["mp3", "wav", "m4a", "aac", "ogg", "flac"].contains(ext) {
+                VStack(alignment: .leading, spacing: 6) {
+                    AudioWaveformPlayer(
+                        url: url,
+                        title: url.lastPathComponent.isEmpty ? "语音" : url.lastPathComponent,
+                        family: family)
+                    FileSizeChip(url: url, family: family)
+                }
             } else {
                 Link(destination: url) {
                     HStack(spacing: 10) {
                         Image(systemName: ["html", "htm"].contains(ext) ? "globe" : "doc")
                             .foregroundStyle(.tint)
-                        Text(url.lastPathComponent.isEmpty ? "打开文件" : url.lastPathComponent)
-                            .font(.app(.subheadline))
-                            .foregroundStyle(.primary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(url.lastPathComponent.isEmpty ? "打开文件" : url.lastPathComponent)
+                                .font(.app(.subheadline))
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            FileSizeChip(url: url, family: family)
+                        }
                         Spacer(minLength: 0)
                         Image(systemName: "arrow.up.right")
                             .font(.caption.weight(.semibold))
@@ -1940,12 +2606,23 @@ struct MediaRow: View {
 /// 图片全屏查看：双指捏合放大/缩小、放大后拖动、双击放大/还原，右上角关闭
 struct ZoomableImageView: View {
     let url: URL
+    var family: AIFamily? = nil
+    var byteCount: Int = 0
     let onClose: () -> Void
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
             ZoomableRemoteImage(url: url)
                 .ignoresSafeArea()
+            VStack {
+                Spacer()
+                HStack {
+                    FileSizeChip(bytes: byteCount, url: url, family: family)
+                    Spacer()
+                }
+                .padding(.leading, 16)
+                .padding(.bottom, 20)
+            }
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
@@ -2034,15 +2711,12 @@ struct ZoomableRemoteImage: UIViewRepresentable {
         scrollView.addGestureRecognizer(doubleTap)
 
         context.coordinator.loadTask = URLSession.shared.dataTask(with: url) { data, _, _ in
-            // 大图解码（最多 4096px）在后台线程做，不能塞进 main.async：
-            // 以前在主线程解码，点开大图会明显卡一下。
-            let image = data.flatMap {
-                RemoteImageCache.downsampled(data: $0, maxPixel: 4096)
-            }
             DispatchQueue.main.async {
                 spinner.stopAnimating()
                 spinner.removeFromSuperview()
-                if let image {
+                // 全屏捏合需要清晰，但几千万像素原图整张解码会卡；
+                // 上限 4096px 足够放大看清，解码走缩略图通道
+                if let data, let image = RemoteImageCache.downsampled(data: data, maxPixel: 4096) {
                     imageView.image = image
                     imageView.frame = scrollView.bounds
                     scrollView.contentSize = scrollView.bounds.size
@@ -2070,27 +2744,25 @@ struct ZoomableRemoteImage: UIViewRepresentable {
     }
 }
 
-/// 视频全屏查看：双指捏合放大/缩小、放大后拖动、双击放大/还原；
-/// 播放控制仍用系统 VideoPlayer（进度/暂停都在），右上角关闭
+/// 视频全屏查看：与对话卡同一套自制液态玻璃播放器（上方无控制、
+/// 只留底部一条控制条、播放中自动收起、点画面暂停、播完重播），
+/// 双指捏合放大/缩小、放大后拖动、双击放大/还原，右上角关闭，
+/// 左下角直接显示文件大小
 struct ZoomableVideoView: View {
     let url: URL
+    var family: AIFamily? = nil
+    var byteCount: Int = 0
     let onClose: () -> Void
-    @State private var player: AVPlayer
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var lastOffset: CGSize = .zero
 
-    init(url: URL, onClose: @escaping () -> Void) {
-        self.url = url
-        self.onClose = onClose
-        _player = State(initialValue: AVPlayer(url: url))
-    }
-
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
-            VideoPlayer(player: player)
+            LiquidGlassVideoPlayer(url: url, family: family,
+                                   autoPlay: true, cornerRadius: 0)
                 .scaleEffect(scale)
                 .offset(offset)
                 .simultaneousGesture(
@@ -2113,15 +2785,16 @@ struct ZoomableVideoView: View {
                         }
                         .onEnded { _ in lastOffset = offset }
                 )
-                .simultaneousGesture(
-                    TapGesture(count: 2).onEnded {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            if scale > 1.01 { resetZoom() }
-                            else { scale = 2.5; lastScale = 2.5 }
-                        }
-                    }
-                )
                 .ignoresSafeArea()
+            VStack {
+                Spacer()
+                HStack {
+                    FileSizeChip(bytes: byteCount, url: url, family: family)
+                    Spacer()
+                }
+                .padding(.leading, 16)
+                .padding(.bottom, 76)
+            }
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
@@ -2133,8 +2806,6 @@ struct ZoomableVideoView: View {
             .padding(.trailing, 16)
             .accessibilityLabel("关闭")
         }
-        .onAppear { player.play() }
-        .onDisappear { player.pause() }
     }
 
     private func resetZoom() {
@@ -2375,7 +3046,7 @@ struct CodeBlockView: View {
                 title: title,
                 typeText: isHTML ? "HTML 网页" : "代码",
                 typeIcon: isHTML ? "globe" : "chevron.left.forwardslash.chevron.right",
-                metaText: "\(lang.isEmpty ? "text" : lang) · \(lineCount) 行",
+                metaText: "\(lang.isEmpty ? "text" : lang) · \(lineCount) 行 · \(fmtFileSize(code.utf8.count))",
                 family: family, stacked: true) {
                 FlowLayout(spacing: 6, lineSpacing: 6) {
                     if isCompleteHTML {
@@ -2427,7 +3098,7 @@ struct CodeBlockView: View {
                 // 气泡内 HTML 直接运行预览（延迟创建 + 复用池，见
                 // DeferredWebPreview）：宿主标题栏在预览上方独立一排，
                 // 预览区内部不叠加任何宿主元素，交付页顶部完整露出。
-                DeferredWebPreview(html: code, family: family, height: 340)
+                DeferredWebPreview(html: code, family: family, height: 380)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(10)
             } else {
@@ -2656,6 +3327,7 @@ struct FullCodeView: View {
             DeliveryHeader(
                 title: title, typeText: typeText,
                 typeIcon: "chevron.left.forwardslash.chevron.right",
+                metaText: fmtFileSize(code.utf8.count),
                 family: family,
                 titleFont: .app(.headline, weight: .semibold)) {
                 HStack(spacing: 6) {
@@ -2724,6 +3396,7 @@ struct HTMLPreviewView: View {
         VStack(spacing: 0) {
             DeliveryHeader(
                 title: title, typeText: typeText, typeIcon: "globe",
+                metaText: html.isEmpty ? nil : fmtFileSize(html.utf8.count),
                 family: family,
                 titleFont: .app(.headline, weight: .semibold)) {
                 DeliveryActionButton(title: "关闭", systemImage: "xmark",
@@ -2735,8 +3408,14 @@ struct HTMLPreviewView: View {
             .overlay(alignment: .bottom) {
                 Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
             }
-            WebView(html: html, url: url)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ZStack(alignment: .bottomLeading) {
+                WebView(html: html, url: url)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if html.isEmpty, let url {
+                    FileSizeChip(url: url, family: family)
+                        .padding(12)
+                }
+            }
         }
         // 不忽略底部安全区：网页区止于 Home 指示条上方，交付页
         // fixed 底栏/100vh 画布底部完整露出、不被指示条压住；
@@ -2779,26 +3458,6 @@ final class WebPreviewBudget: @unchecked Sendable {
     func release(_ id: UUID) {
         lock.lock(); defer { lock.unlock() }
         holders.removeAll { $0 == id }
-    }
-}
-
-/// 内嵌网页创建错峰器：打开产物页/对话时多张 HTML 卡会在同一帧
-/// 醒来，同时 new WKWebView + 启动 WebContent 进程，正好撞上转场
-/// 动画导致掉帧。这里给每次创建排一个全局时间槽，按间隔依次创建。
-final class WebPreviewScheduler: @unchecked Sendable {
-    static let shared = WebPreviewScheduler()
-    private let lock = NSLock()
-    private var nextSlot: TimeInterval = 0
-
-    /// 返回本次应等待的秒数：至少等 minimum（转场停稳），
-    /// 且与其它卡至少错开 spacing，但总体等待封顶避免快速滑过列表后越排越久。
-    func reserveDelay(minimum: TimeInterval, spacing: TimeInterval) -> TimeInterval {
-        lock.lock(); defer { lock.unlock() }
-        let now = Date().timeIntervalSinceReferenceDate
-        let maxSlot = now + minimum + spacing * 8
-        let slot = min(max(now + minimum, nextSlot), maxSlot)
-        nextSlot = slot + spacing
-        return max(minimum, slot - now)
     }
 }
 
@@ -2858,12 +3517,9 @@ struct DeferredWebPreview: View {
                 .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
         }
         .task {
-            // 停稳才创建：滑动/转场中任务被取消，网页进程不白建；
-            // 多张卡按全局时间槽错峰创建，避免同一帧同时拉起多个
-            // WKWebView 卡住主线程；且要拿到并发名额（最多 3 个
-            // 活网页），超额等点开
-            let delay = WebPreviewScheduler.shared.reserveDelay(minimum: 0.45, spacing: 0.16)
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            // 停稳才创建：滑动中任务被取消，网页进程不白建；
+            // 且要拿到并发名额（最多 3 个活网页），超额等点开
+            try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled else { return }
             if WebPreviewBudget.shared.acquire(budgetID) {
                 withAnimation(.easeOut(duration: 0.25)) { active = true }
@@ -3361,6 +4017,9 @@ struct HistoryView: View {
     }
 
     private func row(_ conv: Conversation) -> some View {
+        // 点三点（或长按/左滑）触发重命名/删除：弹窗叠在历史抽屉
+        // 上面，保存/取消/删除后回到历史列表，抽屉不收起
+        HStack(spacing: 4) {
         Button {
             store.selectConversation(conv)
             dismiss()
@@ -3395,6 +4054,27 @@ struct HistoryView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        Menu {
+            Button {
+                renameText = conv.title
+                renaming = conv
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                deleting = conv
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 36, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("更多操作")
+        }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
                 deleting = conv
@@ -3448,30 +4128,55 @@ struct HistoryView: View {
 // 真原生 SwiftUI，LazyVStack + Equatable 行，弹窗动画不卡；
 // 不用老旧原生 List/Form 观感，功能与原来一致。
 
-/// 倍率徽标（精致胶囊：家族色描边 + 磨砂底 + 高对比字）
+/// 倍率徽标（草图定版配色）：低倍率绿、1 倍以上橙、2 倍以上
+/// 红警告；查不到如实显示「倍率 未知」灰徽章，绝不编造。
+/// compact 用于顶栏胶囊/设置行，大号用于选模型列表
 struct RatioBadge: View {
-    let ratioText: String
+    let ratio: Double?
     var family: AIFamily? = nil
+    var compact = false
+
+    private var gradient: [Color] {
+        guard let ratio, ratio > 0 else {
+            return [Color(.systemGray), Color(.systemGray2)]
+        }
+        if ratio >= 2 {
+            return [Color(red: 0xE1 / 255, green: 0x1D / 255, blue: 0x48 / 255),
+                    Color(red: 0xFB / 255, green: 0x71 / 255, blue: 0x85 / 255)]
+        }
+        if ratio >= 1 {
+            return [Color(red: 0xD9 / 255, green: 0x77 / 255, blue: 0x06 / 255),
+                    Color(red: 0xF5 / 255, green: 0x9E / 255, blue: 0x0B / 255)]
+        }
+        return [Color(red: 0x05 / 255, green: 0x96 / 255, blue: 0x69 / 255),
+                Color(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255)]
+    }
+
     var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "bolt.fill").font(.caption2.weight(.bold))
-            Text("倍率 \(ratioText)").font(.app(.caption, weight: .bold))
+        HStack(spacing: 3) {
+            if let ratio, ratio >= 2 {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: compact ? 8 : 10, weight: .bold))
+            }
+            Text(ratio.map { "倍率 \(ProviderConfig.ratioText($0))" } ?? "倍率 未知")
+                .font(.app(compact ? .caption2 : .caption, weight: .bold))
+                .lineLimit(1)
         }
-        .foregroundStyle(family?.readableTint ?? Color.orange)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
+        .foregroundStyle(.white)
+        .padding(.horizontal, compact ? 8 : 10)
+        .padding(.vertical, compact ? 2.5 : 5)
         .background {
-            Capsule().fill(.regularMaterial)
-            Capsule().fill(LiquidGlass.solid)
             Capsule().fill(LinearGradient(
-                colors: [(family?.primary ?? Color.orange).opacity(0.22), Color.clear],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
+                colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
+            Capsule().fill(LinearGradient(
+                colors: [Color.white.opacity(0.28), Color.clear],
+                startPoint: .top, endPoint: .center))
         }
-        .overlay {
-            Capsule().strokeBorder(
-                (family?.readableTint ?? Color.orange).opacity(0.55), lineWidth: 0.8)
-        }
+        .shadow(color: gradient[0].opacity(0.40), radius: 4, y: 2)
         .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(ratio.map {
+            "倍率 \(ProviderConfig.ratioText($0))" + ($0 >= 2 ? "，高倍率，额度消耗翻倍" : "")
+        } ?? "倍率未知")
     }
 }
 
@@ -3482,7 +4187,7 @@ struct ModelPickerHero: View {
     var title: String? = nil
     var currentModel: String = ""
     var modelCount: Int = 0
-    var ratioText: String = ""
+    var ratio: Double? = nil
 
     var body: some View {
         HStack(spacing: 14) {
@@ -3514,14 +4219,21 @@ struct ModelPickerHero: View {
                     .foregroundStyle(family.readableTint)
                 HStack(spacing: 6) {
                     if !currentModel.isEmpty {
-                        DeliveryCapsule(text: dispModel(currentModel),
-                                        systemImage: "checkmark.circle.fill",
-                                        family: family, filled: false,
-                                        fixed: false)
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(family.readableTint)
+                            ModelNameView(model: currentModel, family: family,
+                                          fontSize: 13, compact: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(LiquidGlass.solidStrong))
+                        .overlay {
+                            Capsule().strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+                        }
                     }
-                    if !ratioText.isEmpty {
-                        RatioBadge(ratioText: ratioText, family: family)
-                    }
+                    RatioBadge(ratio: ratio, family: family)
                 }
             }
             Spacer(minLength: 0)
@@ -3611,13 +4323,13 @@ struct ModelSearchField: View {
 struct ModelRowCard: View, Equatable {
     static func == (a: ModelRowCard, b: ModelRowCard) -> Bool {
         a.model == b.model && a.selected == b.selected
-            && a.family == b.family && a.ratioText == b.ratioText
+            && a.family == b.family && a.ratio == b.ratio
             && a.selectedBadge == b.selectedBadge
     }
     let model: String
     let selected: Bool
     var family: AIFamily? = nil
-    var ratioText: String = ""
+    var ratio: Double? = nil
     var selectedBadge: String = "默认"
     let action: () -> Void
 
@@ -3657,21 +4369,19 @@ struct ModelRowCard: View, Equatable {
                         radius: 7, y: 3)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(dispModel(model))
-                        .font(.app(.body, weight: selected ? .bold : .medium))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .multilineTextAlignment(.leading)
-                    if selected || !ratioText.isEmpty {
-                        HStack(spacing: 6) {
-                            if selected {
-                                DeliveryCapsule(text: selectedBadge,
-                                                systemImage: "checkmark",
-                                                family: family)
-                            }
-                            if !ratioText.isEmpty {
-                                RatioBadge(ratioText: ratioText, family: family)
-                            }
+                    ModelNameView(model: model, family: family, fontSize: 16)
+                    HStack(spacing: 6) {
+                        if selected {
+                            DeliveryCapsule(text: selectedBadge,
+                                            systemImage: "checkmark",
+                                            family: family)
+                        }
+                        RatioBadge(ratio: ratio, family: family)
+                        if let ratio, ratio >= 2 {
+                            Text("高倍率，额度消耗翻倍")
+                                .font(.app(.caption, weight: .bold))
+                                .foregroundStyle(.red)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
@@ -3722,7 +4432,7 @@ struct ModelRowCard: View, Equatable {
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(dispModel(model))\(selected ? "，已选为\(selectedBadge)" : "")")
+        .accessibilityLabel("\(prettyModelText(model))\(selected ? "，已选为\(selectedBadge)" : "")")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
@@ -3884,6 +4594,9 @@ struct ModelPickerView: View {
     @State private var toast = ""
     @State private var toastTask: Task<Void, Never>?
     @State private var effortSelection: ThinkingEffort? = nil
+    /// 倍率实时查询状态：打开选模型就向中转站查询（经后台，不耗额度）
+    @State private var ratioUpdatedAt: Date? = nil
+    @State private var ratioQueryFailed = false
     /// 过滤结果缓存：搜索词/模型列表变化时才重算，不在每次重绘全表扫
     @State private var filteredModels: [String] = []
 
@@ -3907,7 +4620,69 @@ struct ModelPickerView: View {
         let all = allModels
         filteredModels = search.isEmpty
             ? all
-            : all.filter { $0.localizedCaseInsensitiveContains(search) }
+            : all.filter { modelMatchesSearch($0, query: search) }
+    }
+
+    /// 倍率查询状态条：查询中/已更新时间/未知/高倍率警告 + 刷新倍率
+    private var ratioStatusBar: some View {
+        let current = store.currentConfig.currentRatio
+        return HStack(spacing: 8) {
+            Circle()
+                .fill(detecting ? Color.orange
+                      : ratioQueryFailed ? Color.red : Color.green)
+                .frame(width: 9, height: 9)
+                .shadow(color: (detecting ? Color.orange : Color.green).opacity(0.7),
+                        radius: 4)
+            Text(ratioStatusText(current: current))
+                .font(.app(.footnote, weight: .semibold))
+                .foregroundStyle(current.map { $0 >= 2 } == true ? Color.red : Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button { detect() } label: {
+                Text(detecting ? "查询中…" : "刷新倍率")
+                    .font(.app(.footnote, weight: .bold))
+                    .foregroundStyle(family.onTint)
+                    .padding(.horizontal, 13)
+                    .frame(height: 33)
+                    .background {
+                        Capsule().fill(LinearGradient(
+                            colors: [family.primary, family.secondary],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(detecting || !store.currentConfig.isConfigured)
+            .opacity(detecting || !store.currentConfig.isConfigured ? 0.5 : 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            shape.fill(.regularMaterial)
+            shape.fill(LiquidGlass.solid)
+            shape.fill(LinearGradient(
+                colors: [family.primary.opacity(0.14), Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+        }
+    }
+
+    private func ratioStatusText(current: Double?) -> String {
+        if detecting { return "正在向中转站查询倍率…" }
+        if !store.currentConfig.isConfigured { return "倍率 未查询 · 先填好接口地址和密钥" }
+        if ratioQueryFailed { return "倍率 未知 · 查询失败，点刷新倍率重试" }
+        if let current, current >= 2 {
+            return "当前模型高倍率 \(ProviderConfig.ratioText(current)) · 额度消耗翻倍"
+        }
+        if let ratioUpdatedAt {
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm:ss"
+            return "倍率已更新 \(f.string(from: ratioUpdatedAt)) · 中转站实时"
+        }
+        return "倍率 · 中转站实时"
     }
 
     var body: some View {
@@ -3921,7 +4696,8 @@ struct ModelPickerView: View {
                             title: "\(family.nickname)的模型",
                             currentModel: store.currentModel,
                             modelCount: allModels.count,
-                            ratioText: store.currentConfig.ratioText)
+                            ratio: store.currentConfig.currentRatio)
+                        ratioStatusBar
                         ModelSearchField(text: $search, family: family)
                         thinkingCard
                         if !detectError.isEmpty, !filteredModels.isEmpty {
@@ -3939,8 +4715,7 @@ struct ModelPickerView: View {
                                     model: model,
                                     selected: model == store.currentModel,
                                     family: family,
-                                    ratioText: model == store.currentModel
-                                        ? store.currentConfig.ratioText : "",
+                                    ratio: store.currentConfig.ratio(for: model),
                                     selectedBadge: "当前") {
                                     store.selectModel(model)
                                     dismiss()
@@ -3991,8 +4766,9 @@ struct ModelPickerView: View {
         .onAppear {
             effortSelection = store.currentThinkingEffort
             refreshFiltered()
-            // 列表没读过就自动读一次，不用主人手动刷新；已选模型不被覆盖
-            if store.currentConfig.isConfigured, store.currentModels.isEmpty {
+            // 打开选模型就实时查询模型列表 + 倍率（不耗对话额度），
+            // 避免倍率变了主人不知情；已选模型不被覆盖
+            if store.currentConfig.isConfigured {
                 detect()
             }
         }
@@ -4080,9 +4856,13 @@ struct ModelPickerView: View {
             let detectFamily: AIFamily? = store.mode == .multi ? store.selectedFamily : nil
             if let cfg = await store.detectModels(family: detectFamily,
                                                   config: store.currentConfig, silent: true) {
-                // 只合并列表，保留此刻的选择（读取期间刚选的模型不被旧快照覆盖）
+                // 只合并列表与倍率，保留此刻的选择（读取期间刚选的模型不被旧快照覆盖）
                 store.applyDetectedModels(family: detectFamily, detected: cfg)
+                ratioUpdatedAt = Date()
+                ratioQueryFailed = cfg.ratios?.isEmpty != false
+                    && cfg.currentRatio == nil
             } else {
+                ratioQueryFailed = true
                 detectError = store.lastDetectError.isEmpty
                     ? "读取失败，点右上角重试" : store.lastDetectError
             }
@@ -4097,12 +4877,14 @@ struct ModelPickerView: View {
 struct SettingsView: View {
     @EnvironmentObject private var store: ChatStore
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("appearanceMode") private var appearanceMode = "system"
 
     var body: some View {
         NavigationStack {
             List {
                 accountSection
                 modeSection
+                appearanceSection
                 if store.mode == .single {
                     Section("中转站") {
                         NavigationLink {
@@ -4201,6 +4983,18 @@ struct SettingsView: View {
         }
     }
 
+    private var appearanceSection: some View {
+        Section("外观") {
+            Picker("深浅色", selection: $appearanceMode) {
+                Text("跟随系统").tag("system")
+                Text("浅色").tag("light")
+                Text("深色").tag("dark")
+            }
+            .pickerStyle(.segmented)
+            .liquidGlassRow()
+        }
+    }
+
     private var modeBinding: Binding<APIMode> {
         Binding(get: { store.mode }, set: { store.setMode($0) })
     }
@@ -4210,10 +5004,20 @@ struct SettingsView: View {
             if let family {
                 FamilyAvatar(family: family, size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(family.nickname).font(.app(.body, weight: .medium))
-                    Text(family.originalName)
-                        .font(.app(.caption))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text(family.nickname).font(.app(.body, weight: .medium))
+                        Text(family.originalName)
+                            .font(.app(.caption2))
+                            .foregroundStyle(.secondary)
+                    }
+                    if config.model.isEmpty {
+                        Text("未选模型")
+                            .font(.app(.caption))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ModelNameView(model: config.model, family: family,
+                                      fontSize: 12, flat: true, compact: true)
+                    }
                 }
             } else {
                 Image(systemName: "server.rack")
@@ -4222,15 +5026,20 @@ struct SettingsView: View {
                     .frame(width: 36, height: 36)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("中转站").font(.app(.body, weight: .medium))
-                    Text(config.model.isEmpty ? "未选模型" : dispModel(config.model))
-                        .font(.app(.caption))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    if config.model.isEmpty {
+                        Text("未选模型")
+                            .font(.app(.caption))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ModelNameView(model: config.model,
+                                      family: AIFamily.matching(modelID: config.model),
+                                      fontSize: 12, flat: true, compact: true)
+                    }
                 }
             }
             Spacer(minLength: 0)
-            if !config.ratioText.isEmpty {
-                RatioBadge(ratioText: config.ratioText, family: family)
+            if config.isConfigured {
+                RatioBadge(ratio: config.currentRatio, family: family, compact: true)
             }
             if config.isConfigured {
                 Image(systemName: "checkmark.circle.fill")
@@ -4260,7 +5069,12 @@ struct ProviderEditView: View {
     @State private var model = ""
     @State private var thinkingEffort: ThinkingEffort? = nil
     @State private var models: [String] = []
-    @State private var ratioText = ""
+    @State private var ratios: [String: Double]? = nil
+    @State private var storedRatio: Double? = nil
+    private var currentRatio: Double? {
+        if let r = ratios?[model], r > 0 { return r }
+        return storedRatio
+    }
     @State private var status = ""
     @State private var busy = false
     @State private var saveError = ""
@@ -4290,7 +5104,7 @@ struct ProviderEditView: View {
                         title: title,
                         currentModel: model,
                         modelCount: models.count,
-                        ratioText: ratioText)
+                        ratio: currentRatio)
                     interfaceCard
                     modelCard
                     thinkingCard
@@ -4422,7 +5236,8 @@ struct ProviderEditView: View {
                     NavigationLink {
                         ModelChoiceList(models: models, selected: $model,
                                         family: glassFamily,
-                                        ratioText: ratioText)
+                                        ratios: ratios,
+                                        storedRatio: storedRatio)
                     } label: {
                         defaultModelRow(showChevron: true)
                     }
@@ -4430,14 +5245,12 @@ struct ProviderEditView: View {
                 } else if !model.isEmpty {
                     defaultModelRow(showChevron: false)
                 }
-                if !ratioText.isEmpty {
-                    HStack(spacing: 8) {
-                        Text("自动读取倍率")
-                            .font(.app(.subheadline, weight: .semibold))
-                            .foregroundStyle(.primary)
-                        Spacer(minLength: 0)
-                        RatioBadge(ratioText: ratioText, family: glassFamily)
-                    }
+                HStack(spacing: 8) {
+                    Text("自动读取倍率")
+                        .font(.app(.subheadline, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 0)
+                    RatioBadge(ratio: currentRatio, family: glassFamily)
                 }
             }
         }
@@ -4461,11 +5274,13 @@ struct ProviderEditView: View {
                 Text("默认模型")
                     .font(.app(.footnote, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Text(model.isEmpty ? "未选" : dispModel(model))
-                    .font(.app(.body, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
+                if model.isEmpty {
+                    Text("未选")
+                        .font(.app(.body, weight: .bold))
+                        .foregroundStyle(.primary)
+                } else {
+                    ModelNameView(model: model, family: glassFamily, fontSize: 16)
+                }
             }
             Spacer(minLength: 0)
             if !model.isEmpty {
@@ -4584,7 +5399,8 @@ struct ProviderEditView: View {
             showLocalToast("当前模型不支持调整思考强度")
         }
         models = cfg.models
-        ratioText = cfg.ratioText
+        ratios = cfg.ratios
+        storedRatio = cfg.currentRatio
         // 密钥不回填明文，留空表示不改
     }
 
@@ -4595,6 +5411,8 @@ struct ProviderEditView: View {
         cfg.model = model
         cfg.thinkingEffort = thinkingEffort
         cfg.models = models
+        cfg.ratios = ratios
+        cfg.ratio = currentRatio
         return cfg
     }
 
@@ -4605,6 +5423,8 @@ struct ProviderEditView: View {
         Task { @MainActor in
             if let cfg = await store.detectModels(family: family, config: draftConfig()) {
                 models = cfg.models
+                ratios = cfg.ratios
+                storedRatio = cfg.currentRatio
                 // 读取期间刚改的选择不被覆盖；没改过且当前选择不在列表里才用读到的默认
                 if model == modelAtStart, model.isEmpty || !cfg.models.contains(model) {
                     model = cfg.model
@@ -4653,7 +5473,12 @@ struct ModelChoiceList: View {
     let models: [String]
     @Binding var selected: String
     var family: AIFamily? = nil
-    var ratioText: String = ""
+    var ratios: [String: Double]? = nil
+    var storedRatio: Double? = nil
+    private func ratio(for model: String) -> Double? {
+        if let r = ratios?[model], r > 0 { return r }
+        return model == selected ? storedRatio : nil
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var filteredModels: [String] = []
@@ -4669,7 +5494,7 @@ struct ModelChoiceList: View {
         let all = dedupedModels
         filteredModels = search.isEmpty
             ? all
-            : all.filter { $0.localizedCaseInsensitiveContains(search) }
+            : all.filter { modelMatchesSearch($0, query: search) }
     }
 
     var body: some View {
@@ -4682,7 +5507,7 @@ struct ModelChoiceList: View {
                         title: "选择默认模型",
                         currentModel: selected,
                         modelCount: dedupedModels.count,
-                        ratioText: ratioText)
+                        ratio: ratio(for: selected))
                     ModelSearchField(text: $search, family: glassFamily)
                     if filteredModels.isEmpty {
                         GlassCard(family: glassFamily, cornerRadius: 24) {
@@ -4706,7 +5531,7 @@ struct ModelChoiceList: View {
                                 model: model,
                                 selected: model == selected,
                                 family: glassFamily,
-                                ratioText: model == selected ? ratioText : "",
+                                ratio: ratio(for: model),
                                 selectedBadge: "默认") {
                                 selected = model
                                 dismiss()
@@ -4932,13 +5757,6 @@ struct ArtifactsView: View {
         // 打开时收集一次；对话指纹变了（新交付/同步合并/删除）自动刷新，
         // 收集在后台线程，不卡打开动画和滚动
         .task(id: store.artifactsFingerprint) {
-            // 首次打开先让 sheet 转场停稳再上卡片：卡片含磨砂+阴影
-            // 和代码/网页预览，紧贴转场同一帧创建会吃掉帧预算。
-            // 已有数据（下拉刷新/切换筛选）不走这段等待。
-            if items == nil {
-                try? await Task.sleep(nanoseconds: 320_000_000)
-                guard !Task.isCancelled else { return }
-            }
             items = await store.artifacts()
             recomputeDerived()
             if let filter, count(of: filter, in: kindCounts) == 0 {
@@ -5068,8 +5886,6 @@ struct ArtifactCard: View, Equatable {
     @State private var showSource = false    // HTML 预览/源码切换
     @State private var showFull = false      // 全屏（HTML/大图/视频/代码）
     @State private var copied = false
-    @State private var player: AVPlayer? = nil
-    @State private var playing = false
 
     private var family: AIFamily? { artifact.family }
     private var accent: Color { family?.readableTint ?? Color(.systemGray) }
@@ -5087,7 +5903,8 @@ struct ArtifactCard: View, Equatable {
     private var dateText: String { cachedDateText }
 
     var body: some View {
-        VStack(alignment: .center, spacing: 14) {
+        // 卡片整体加高（草图定版）：内衬与间距加大，预览区更高
+        VStack(alignment: .center, spacing: 16) {
             header
                 .frame(maxWidth: .infinity, alignment: .leading)
             preview
@@ -5095,14 +5912,10 @@ struct ArtifactCard: View, Equatable {
             actions
                 .frame(maxWidth: .infinity, alignment: .center)
         }
-        .padding(AppLayout.cardPadding)
+        .padding(18)
         .frame(maxWidth: .infinity, alignment: .center)
         .liquidGlass(family: family, cornerRadius: AppLayout.cardRadius, strong: true)
         .fullScreenCover(isPresented: $showFull) { fullscreen }
-        .onDisappear {
-            player?.pause()
-            playing = false
-        }
     }
 
     // MARK: 卡头（交付标题栏两排自适应 + 交付者）
@@ -5116,7 +5929,8 @@ struct ArtifactCard: View, Equatable {
                 typeText: badgeText,
                 typeIcon: artifact.kind.systemImage,
                 metaText: artifact.code != nil
-                    ? "\(cachedLineCount) 行 · \(cachedCharCount) 字符" : nil,
+                    ? "\(cachedLineCount) 行 · \(cachedCharCount) 字符 · \(fmtFileSize(artifact.byteCount))"
+                    : nil,
                 family: family,
                 titleFont: .app(.headline, weight: .semibold),
                 stacked: true) {
@@ -5127,12 +5941,20 @@ struct ArtifactCard: View, Equatable {
             }
             HStack(alignment: .center, spacing: 8) {
                 MessageFamilyAvatar(family: family, size: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    // 交付者外号 + 模型（固定身份，谁交付显示谁）
-                    Text(artifact.delivererText)
-                        .font(.app(.subheadline, weight: .semibold))
-                        .foregroundStyle(accent)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    // 交付者外号 + 模型美化名（固定身份，谁交付显示谁）
+                    HStack(spacing: 5) {
+                        Text(family?.nickname ?? "AI")
+                            .font(.app(.subheadline, weight: .semibold))
+                            .foregroundStyle(accent)
+                        if let model = artifact.model, !model.isEmpty {
+                            ModelNameView(model: model, family: family,
+                                          fontSize: 12.5, flat: true, compact: true)
+                        }
+                    }
+                    if artifact.code == nil {
+                        FileSizeChip(url: artifact.url, family: family)
+                    }
                     if !artifact.conversationTitle.isEmpty {
                         Text(artifact.conversationTitle)
                             .font(.app(.caption))
@@ -5168,13 +5990,13 @@ struct ArtifactCard: View, Equatable {
                 // 全屏打开后滚动和捏合放大都恢复。预览区上方是独立标题栏，
                 // 宿主不叠加覆盖，交付页顶部完整露出。
                 DeferredWebPreview(html: artifact.code ?? "", url: artifact.url,
-                                   family: family, height: 380)
+                                   family: family, height: 460)
             }
         case .image:
             if let url = artifact.url {
-                DownsampledRemoteImage(url: url, maxPixel: 1020, placeholderHeight: 200)
+                DownsampledRemoteImage(url: url, maxPixel: 1020, placeholderHeight: 240)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .frame(maxHeight: 340)
+                .frame(maxHeight: 420)
                 .background(LiquidGlass.solidMuted)
                 .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
                 .overlay {
@@ -5186,46 +6008,14 @@ struct ArtifactCard: View, Equatable {
             }
         case .video:
             if let url = artifact.url {
-                Group {
-                    if let player {
-                        VideoPlayer(player: player)
-                    } else {
-                        ZStack {
-                            Color.black.opacity(0.85)
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 52))
-                                .foregroundStyle(.white.opacity(0.9))
-                        }
-                        .onTapGesture { ensurePlayer(url: url)?.play(); playing = true }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .center)
-                .frame(height: 240)
-                .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
+                // 自制液态玻璃播放器（与对话卡/全屏同一套）
+                LiquidGlassVideoPlayer(url: url, family: family)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .frame(height: 300)
             }
         case .audio:
             if let url = artifact.url {
-                HStack(spacing: 12) {
-                    Button { toggleAudio(url: url) } label: {
-                        Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: 44))
-                            .foregroundStyle(accent)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(playing ? "暂停音频" : "播放音频")
-                    Text(artifact.title)
-                        .font(.app(.subheadline, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(LiquidGlass.solidMuted,
-                            in: RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LiquidGlass.edge, lineWidth: 0.7)
-                }
+                AudioWaveformPlayer(url: url, title: artifact.title, family: family)
             }
         case .code:
             if let code = artifact.code {
@@ -5269,7 +6059,7 @@ struct ArtifactCard: View, Equatable {
         return VStack(spacing: 0) {
             CodeTextView(code: preview, autoFollow: false, initialFollow: false)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: expanded ? 360 : 132)
+                .frame(height: expanded ? 420 : 180)
                 .background(LiquidGlass.solidMuted)
                 .overlay(alignment: .bottom) {
                     if !expanded {
@@ -5308,12 +6098,14 @@ struct ArtifactCard: View, Equatable {
     // MARK: 操作
 
     private var actions: some View {
-        // 主操作独占一整排、次操作等宽一排：旧版 3~4 个按钮硬挤
-        // 一排互相压缩，文字截断、宽度参差，看着歪扭不对齐
+        // 主操作独占一整排，次操作两列等宽排布；保存图片/视频与
+        // 下载功能相同，只保留一个「保存/下载」按钮（草图定版）
         VStack(spacing: 10) {
             primaryButton
                 .frame(maxWidth: .infinity)
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                                GridItem(.flexible(), spacing: 10)],
+                      spacing: 10) {
                 if artifact.kind == .html, artifact.code != nil {
                     ghostButton(showSource ? "预览" : "源码",
                                 systemImage: showSource ? "play.fill"
@@ -5327,10 +6119,16 @@ struct ArtifactCard: View, Equatable {
                         UIPasteboard.general.string = code
                         copied = true
                     }
+                    SaveDownloadButton(code: code, filename: artifact.title,
+                                       family: family)
                     ShareLink(item: code) { ghostLabel("分享", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
                 } else if let url = artifact.url {
+                    if artifact.kind != .audio {
+                        SaveDownloadButton(url: url, filename: artifact.title,
+                                           family: family)
+                    }
                     ShareLink(item: url) { ghostLabel("分享", systemImage: "square.and.arrow.up") }
                         .buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
@@ -5352,11 +6150,10 @@ struct ArtifactCard: View, Equatable {
         case .video:
             gradientButton("全屏播放", systemImage: "play.fill") { showFull = true }
         case .audio:
+            // 播放走卡内波形播放器，主按钮是唯一的保存/下载
             if let url = artifact.url {
-                gradientButton(playing ? "暂停" : "播放",
-                               systemImage: playing ? "pause.fill" : "play.fill") {
-                    toggleAudio(url: url)
-                }
+                SaveDownloadButton(url: url, filename: artifact.title,
+                                   family: family, prominent: true)
             }
         case .code:
             gradientButton("全屏查看代码",
@@ -5437,11 +6234,13 @@ struct ArtifactCard: View, Equatable {
                             family: family, typeText: badgeText)
         case .image:
             if let url = artifact.url {
-                ZoomableImageView(url: url) { showFull = false }
+                ZoomableImageView(url: url, family: family,
+                                  byteCount: artifact.byteCount) { showFull = false }
             }
         case .video:
             if let url = artifact.url {
-                ZoomableVideoView(url: url) { showFull = false }
+                ZoomableVideoView(url: url, family: family,
+                                  byteCount: artifact.byteCount) { showFull = false }
             }
         case .code:
             FullCodeView(title: artifact.title, code: artifact.code ?? "",
@@ -5451,27 +6250,4 @@ struct ArtifactCard: View, Equatable {
         }
     }
 
-    // MARK: 播放
-
-    private func ensurePlayer(url: URL) -> AVPlayer? {
-        if player == nil { player = AVPlayer(url: url) }
-        return player
-    }
-
-    private func toggleAudio(url: URL) {
-        guard let player = ensurePlayer(url: url) else { return }
-        if playing {
-            player.pause()
-            playing = false
-        } else {
-            // 播完了再点从头播，不卡在结尾
-            if let duration = player.currentItem?.duration,
-               duration.isNumeric, duration.seconds > 0,
-               player.currentTime().seconds >= duration.seconds - 0.3 {
-                player.seek(to: .zero)
-            }
-            player.play()
-            playing = true
-        }
-    }
 }

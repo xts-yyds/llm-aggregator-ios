@@ -7,7 +7,13 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
     case claude, deepseek, gpt, gemini, glm, grok, kimi, qwen
 
     var id: String { rawValue }
+    /// 头像素材：大肥鱼用桌宠 CrossPet 专用大头趴姿头像（草图定版，
+    /// 与其他七家一样大头完整显示）；其余七家用各自立绘裁大头
     var assetName: String { rawValue }
+    /// 背景氛围立绘素材：保留全身，大肥鱼不用大头头像冒充全身
+    var backgroundAssetName: String {
+        self == .deepseek ? "deepseek_full" : rawValue
+    }
 
     /// 外号（大字）
     var nickname: String {
@@ -262,6 +268,10 @@ struct ProviderConfig: Codable, Equatable {
     var model: String = ""
     var ratio: Double? = nil
     var ratioGroup: String = ""
+    /// 中转站实时查询到的每个模型倍率（模型原始 id -> 倍率）；
+    /// 打开选模型/检测模型时经后台 api/me/models 实时读取，
+    /// 查不到就是 nil/缺项，界面如实显示「倍率 未知」，不编造
+    var ratios: [String: Double]? = nil
     var models: [String] = []
     /// 这家的思考强度（可选字段，旧本地/云端数据没有就是默认不指定）
     var thinkingEffort: ThinkingEffort? = nil
@@ -297,12 +307,20 @@ struct ProviderConfig: Codable, Equatable {
         !baseUrl.trimmingCharacters(in: .whitespaces).isEmpty
             && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
     }
-    var ratioText: String {
-        guard let r = ratio, r > 0 else { return "" }
+    /// 某个模型的倍率：优先实时查询表，其次当前模型存量倍率
+    func ratio(for model: String) -> Double? {
+        if let r = ratios?[model], r > 0 { return r }
+        if model == self.model, let r = ratio, r > 0 { return r }
+        return nil
+    }
+    var currentRatio: Double? { ratio(for: model) }
+    var ratioText: String { Self.ratioText(currentRatio) }
+    static func ratioText(_ r: Double?) -> String {
+        guard let r, r > 0 else { return "" }
         let s = String(format: "%.4f", r)
             .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
-        return "×" + s
+        return s + "×"
     }
 }
 
@@ -410,9 +428,96 @@ struct Conversation: Identifiable, Codable, Equatable {
 
 // MARK: - 显示小工具
 
-/// 模型名显示时把 - 换成 .（只改显示，调用仍用真名）
-func dispModel(_ model: String) -> String {
-    model.replacingOccurrences(of: "-", with: ".")
+// MARK: - 模型名美化排版（草图定版，只改显示层，保存/调用仍用原始 id）
+// gemini-3-pro -> Gemini · 3 PRO；claude-opus-4.5 -> Claude · Opus 4.5；
+// deepseek-v3.2 -> DeepSeek · V3.2；gpt-5.2-codex -> GPT · 5.2 Codex。
+// 品牌渐变加粗 + 小圆点分隔 + 版本号加粗 + Pro/Flash 等档位氛围色小胶囊
+// （渲染在 ContentView.ModelNameView）；纯文本版 prettyModelText 供
+// 提示/历史/产物标注用。搜索仍按原始 id 匹配（并兼容美化名），不丢信息。
+
+enum ModelNamePartKind { case brand, family, version, tag }
+struct ModelNamePart: Equatable {
+    let text: String
+    let kind: ModelNamePartKind
+}
+
+func modelNameParts(_ model: String) -> [ModelNamePart] {
+    let raw = model.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !raw.isEmpty else { return [] }
+    // 带厂商前缀的 id（如 anthropic/claude-opus-4.5）：显示取最后一段，
+    // 原始 id 仍完整保留在保存/调用/搜索里
+    let core = raw.split(separator: "/").last.map(String.init) ?? raw
+    let brands = ["gemini": "Gemini", "claude": "Claude", "deepseek": "DeepSeek",
+                  "gpt": "GPT", "glm": "GLM", "grok": "Grok", "kimi": "Kimi",
+                  "qwen3": "Qwen3", "qwen": "Qwen", "moonshot": "Moonshot",
+                  "chatgpt": "ChatGPT", "openai": "OpenAI", "anthropic": "Claude"]
+    let tags: Set<String> = ["pro", "flash", "mini", "codex", "air", "thinking",
+                             "max", "plus", "fast", "chat", "turbo", "lite",
+                             "nano", "ultra", "preview", "latest"]
+    func title(_ t: String) -> String {
+        guard let first = t.first else { return t }
+        return String(first).uppercased() + t.dropFirst()
+    }
+    return core.split(separator: "-").enumerated().map { index, token in
+        let tok = String(token)
+        let lower = tok.lowercased()
+        if index == 0 {
+            return ModelNamePart(text: brands[lower] ?? title(tok), kind: .brand)
+        }
+        if tags.contains(lower) {
+            return ModelNamePart(text: title(lower), kind: .tag)
+        }
+        if lower == "vl" {
+            return ModelNamePart(text: "VL", kind: .family)
+        }
+        let first = lower.first
+        if first?.isNumber == true
+            || ((first == "v" || first == "k" || first == "r" || first == "o")
+                && lower.dropFirst().first?.isNumber == true) {
+            var t = tok
+            if let f = t.first, f.isLetter {
+                t = String(f).uppercased() + t.dropFirst()
+            }
+            if t.hasSuffix("k") { t = String(t.dropLast()) + "K" }
+            return ModelNamePart(text: t, kind: .version)
+        }
+        return ModelNamePart(text: title(tok), kind: .family)
+    }
+}
+
+/// 美化纯文本：品牌 · 其余（档位首字母大写，如 Gemini · 3 Pro）
+func prettyModelText(_ model: String) -> String {
+    let parts = modelNameParts(model)
+    guard let first = parts.first else { return model }
+    guard parts.count > 1 else { return first.text }
+    return first.text + " · " + parts.dropFirst().map(\.text).joined(separator: " ")
+}
+
+/// 模型名显示（美化排版纯文本版；旧的「- 换 .」写法已被草图定版取代）
+func dispModel(_ model: String) -> String { prettyModelText(model) }
+
+/// 搜索匹配：原始 id 与美化名都认（主人按真名搜得到）
+func modelMatchesSearch(_ model: String, query: String) -> Bool {
+    let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    if q.isEmpty { return true }
+    return model.localizedCaseInsensitiveContains(q)
+        || prettyModelText(model).localizedCaseInsensitiveContains(q)
+}
+
+/// 文件大小显示（草图同口径）：B / KB / MB / GB
+func fmtFileSize(_ bytes: Int) -> String {
+    guard bytes > 0 else { return "" }
+    if bytes < 1024 { return "\(bytes) B" }
+    if bytes < 1024 * 1024 {
+        let kb = Double(bytes) / 1024
+        return (kb >= 100 ? String(format: "%.0f", kb)
+                : String(format: "%.1f", kb).replacingOccurrences(of: ".0", with: "")) + " KB"
+    }
+    if bytes < 1024 * 1024 * 1024 {
+        return String(format: "%.1f", Double(bytes) / 1024 / 1024)
+            .replacingOccurrences(of: ".0", with: "") + " MB"
+    }
+    return String(format: "%.2f", Double(bytes) / 1024 / 1024 / 1024) + " GB"
 }
 
 /// 回复耗时显示：60 秒内一位小数（如 12.3秒），超过显示分秒（如 1分23秒）
@@ -726,6 +831,9 @@ struct Artifact: Identifiable, Equatable {
     /// 不在列表重绘时反复扫整份代码（charCount 逐字计数最贵）
     var cachedLineCount: Int = 0
     var cachedCharCount: Int = 0
+    /// 代码/HTML 本体字节数（收集时算好）；链接类为 0，
+    /// 界面用 HEAD 实时查 Content-Length，查不到不显示、不编造
+    var byteCount: Int = 0
     /// 交付者标注：外号 + 模型（模型显示时 - 换 .，与气泡一致）
     var delivererText: String {
         let name = family?.nickname ?? "AI"
@@ -809,7 +917,8 @@ func collectArtifacts(from conversations: [Conversation]) -> [Artifact] {
                         createdAt: message.createdAt,
                         cachedLineCount: code.isEmpty ? 0
                             : code.utf8.lazy.filter { $0 == 10 }.count + 1,
-                        cachedCharCount: code.count))
+                        cachedCharCount: code.count,
+                        byteCount: code.utf8.count))
                 case .text(let text):
                     for (urlIndex, url) in artifactURLs(in: text).enumerated() {
                         let kind = artifactKind(for: url)

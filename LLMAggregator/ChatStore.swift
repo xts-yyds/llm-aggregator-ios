@@ -72,29 +72,8 @@ struct ToastEvent: Identifiable, Equatable {
     let text: String
 }
 
-/// 正在生成的那条消息的独立发布通道：流式每批只让生成中的气泡重绘，
-/// 不经过 ChatStore 的 objectWillChange，避免整棵主界面跟着重算。
-@MainActor
-final class StreamingSession: ObservableObject {
-    @Published var text: String = ""
-    private(set) var convID: String = ""
-    private(set) var msgID: String = ""
-
-    func begin(convID: String, msgID: String, initialText: String) {
-        self.convID = convID
-        self.msgID = msgID
-        text = initialText
-    }
-
-    func append(_ delta: String) {
-        text += delta
-    }
-}
-
 @MainActor
 final class ChatStore: ObservableObject {
-    /// 生成中的实时正文（非 @Published，避免触发整页刷新）
-    let liveStream = StreamingSession()
     @Published var conversations: [Conversation] = []
     @Published var selectedConversationID: String?
     @Published var mode: APIMode = .multi
@@ -141,29 +120,9 @@ final class ChatStore: ObservableObject {
 
     init() {
         for f in AIFamily.allCases { providers[f] = ProviderConfig() }
+        loadLocal()
         cloudToken = KeychainStore.load(account: "cloud-token")
         username = UserDefaults.standard.string(forKey: "cloud-username") ?? ""
-        // 启动不阻塞首帧：历史 JSON 在后台线程读盘+解码，完成后再回主线程
-        // 填状态；以前整包同步解码，历史里有长代码/HTML 时冷启动会卡一下。
-        Task { [weak self] in await self?.bootstrap() }
-    }
-
-    private func bootstrap() async {
-        let url = storageURL
-        let state = await Task.detached(priority: .userInitiated) {
-            Self.decodeLocalState(at: url)
-        }.value
-        if let state {
-            conversations = state.conversations
-            selectedConversationID = state.selectedConversationID
-            mode = state.mode
-            selectedFamily = state.selectedFamily
-            single = state.single
-            for (k, v) in state.providers {
-                if let f = AIFamily(rawValue: k) { providers[f] = v }
-            }
-        }
-        applyLocalKeys()
         if backfillMessageFamilies() { persistLocal() }
         // 切换 AI 不换对话：恢复上次那一段原样打开，哪怕当前选中的 AI
         // 和上一句不是同一家，也只在列表末尾提示下一句由谁接手。
@@ -172,7 +131,7 @@ final class ChatStore: ObservableObject {
         }
         if isLoggedIn {
             // 打开 App 自动同步：失败静默退避重试，不弹「同步失败」打扰主人
-            await syncNow(manual: false)
+            Task { await syncNow(manual: false) }
         } else if !username.isEmpty {
             // 有账号名却读不到 token（重装/换签名丢了 Keychain）：明确提示重新登录
             syncStatus = "登录已失效，请重新登录"
@@ -507,6 +466,7 @@ final class ChatStore: ObservableObject {
     func selectModel(_ model: String) {
         if mode == .single {
             single.model = model
+            single.ratio = single.ratio(for: model)
             // 单 API 选了别家的模型：同样只换下一句的身份，同一段对话继续
             if let f = AIFamily.matching(modelID: model), f != selectedFamily {
                 selectedFamily = f
@@ -518,6 +478,7 @@ final class ChatStore: ObservableObject {
         } else {
             var p = providers[selectedFamily] ?? ProviderConfig()
             p.model = model
+            p.ratio = p.ratio(for: model)
             providers[selectedFamily] = p
         }
         // 只更新当前空对话的模型记录；聊过的对话不改 family/模型归属
@@ -538,8 +499,14 @@ final class ChatStore: ObservableObject {
             }
             showToast("当前模型不支持调整思考强度")
         } else {
-            // 模型名立即显示（工具栏读 currentModel），再给个悬浮确认
-            showToast("模型：\(dispModel(model))")
+            // 模型名立即显示（工具栏读 currentModel），再给个悬浮确认；
+            // 倍率已知就一并报，高倍率明确警告，避免额度翻倍不知情
+            if let r = currentConfig.ratio(for: model) {
+                showToast("模型：\(prettyModelText(model)) · 倍率 \(ProviderConfig.ratioText(r))"
+                          + (r >= 2 ? " · 注意额度消耗翻倍" : ""))
+            } else {
+                showToast("模型：\(prettyModelText(model)) · 倍率 未知")
+            }
         }
         persistAndPush()
     }
@@ -575,10 +542,16 @@ final class ChatStore: ObservableObject {
             var current = providers[family] ?? ProviderConfig()
             current.models = cfg.models
             if current.model.isEmpty { current.model = cfg.model }
+            current.ratios = cfg.ratios
+            current.ratioGroup = cfg.ratioGroup
+            current.ratio = current.ratio(for: current.model)
             providers[family] = current
         } else {
             single.models = cfg.models
             if single.model.isEmpty { single.model = cfg.model }
+            single.ratios = cfg.ratios
+            single.ratioGroup = cfg.ratioGroup
+            single.ratio = single.ratio(for: single.model)
         }
         persistLocal()
     }
@@ -614,9 +587,36 @@ final class ChatStore: ObservableObject {
         defer { loadingFamily = nil }
         let modelAtStart = config.model
         do {
-            let list = try await client.listModels(base: config.baseUrl, key: config.apiKey)
+            // 登录了就先走后台 api/me/models：一次拿到模型列表 +
+            // 中转站实时倍率（不耗对话额度）；后台读不到再直连
+            // 中转站拉列表兜底，此时倍率未知、如实显示不编造
+            var list: [String] = []
+            var ratios: [String: Double]? = nil
+            var group = ""
+            if isLoggedIn {
+                do {
+                    let got = try await cloud.detectModels(
+                        token: cloudToken,
+                        provider: family?.rawValue ?? selectedFamily.rawValue,
+                        baseUrl: config.baseUrl, apiKey: config.apiKey)
+                    if !got.models.isEmpty {
+                        list = got.models
+                        ratios = got.ratios.isEmpty ? nil : got.ratios
+                        group = got.group
+                    }
+                } catch {
+                    list = []
+                }
+            }
+            if list.isEmpty {
+                list = try await client.listModels(base: config.baseUrl, key: config.apiKey)
+                ratios = nil
+                group = ""
+            }
             var cfg = config
             cfg.models = list
+            cfg.ratios = ratios
+            cfg.ratioGroup = group
             // 读取期间选择变了：以现在的为准（仅当读的是同一份已保存配置，
             // 编辑页未保存的草稿不套用已保存配置的选择）
             let live = family.map { providers[$0] ?? ProviderConfig() } ?? single
@@ -628,6 +628,7 @@ final class ChatStore: ObservableObject {
                 cfg.model = list.first ?? cfg.model
             }
             // 已选模型不在新列表里也保留显示，不擅自换成第一个
+            cfg.ratio = cfg.ratio(for: cfg.model)
             let msg = "对接成功 ✓ 读到\(list.count)个模型"
             if let family { providerStatus[family] = msg } else { statusMessage = msg }
             errorMessage = ""
@@ -691,9 +692,6 @@ final class ChatStore: ObservableObject {
         isSending = false
         // generatingID/generationStartedAt 留给 generate 收尾清：
         // 已用时先无缝变成这条回复的总耗时，不闪没
-        if !liveStream.msgID.isEmpty {
-            commitLiveStream(convID: liveStream.convID, msgID: liveStream.msgID)
-        }
         persistAndPush()
     }
 
@@ -773,8 +771,6 @@ final class ChatStore: ObservableObject {
         // 实际强度定死写进这条消息随它保存同步，生成中气泡就明显显示；
         // 参数被拒降级时回调改记为默认，旧回复不被切换 AI/模型串改
         setMessageThinkingEffort(effortBox.value, convID: convID, msgID: assistantID)
-        liveStream.begin(convID: convID, msgID: assistantID,
-                         initialText: priorMessage?.content ?? "")
         generatingID = assistantID
         // 计时从真正开始生成算（含自动续写各轮、思考等待），界面实时显示
         let startedAt = Date()
@@ -840,21 +836,9 @@ final class ChatStore: ObservableObject {
             conversations[i].messages[j].durationSeconds =
                 (conversations[i].messages[j].durationSeconds ?? 0) + elapsed
         }
-        commitLiveStream(convID: convID, msgID: assistantID)
         setPartial(false, convID: convID, msgID: assistantID)
         if let i = conversations.firstIndex(where: { $0.id == convID }) {
             conversations[i].updatedAt = nowMs()
-        }
-    }
-
-    /// 生成结束/中断时把实时正文一次性写回消息，之后才触发 ChatStore 发布。
-    private func commitLiveStream(convID: String, msgID: String) {
-        guard liveStream.convID == convID, liveStream.msgID == msgID else { return }
-        guard let i = conversations.firstIndex(where: { $0.id == convID }),
-              let j = conversations[i].messages.firstIndex(where: { $0.id == msgID })
-        else { return }
-        if conversations[i].messages[j].content != liveStream.text {
-            conversations[i].messages[j].content = liveStream.text
         }
     }
 
@@ -898,16 +882,21 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// 流式落批下标缓存：每批（最快 40ms）不再全表扫对话+消息找位置
+    private var deltaIndexCache: (convID: String, msgID: String, i: Int, j: Int)? = nil
     private func applyDeltaBatch(_ batch: (convID: String, msgID: String, text: String)) {
-        // 生成中的正文只进 liveStream：只让生成中的气泡重绘，不再把整个
-        // @Published conversations 改一遍，主界面不用每 40ms 整页重算。
-        if liveStream.convID == batch.convID, liveStream.msgID == batch.msgID {
-            liveStream.append(batch.text)
+        if let c = deltaIndexCache, c.convID == batch.convID, c.msgID == batch.msgID,
+           conversations.indices.contains(c.i),
+           conversations[c.i].id == batch.convID,
+           conversations[c.i].messages.indices.contains(c.j),
+           conversations[c.i].messages[c.j].id == batch.msgID {
+            conversations[c.i].messages[c.j].content += batch.text
             return
         }
         guard let i = conversations.firstIndex(where: { $0.id == batch.convID }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == batch.msgID })
         else { return }
+        deltaIndexCache = (batch.convID, batch.msgID, i, j)
         conversations[i].messages[j].content += batch.text
     }
 
@@ -916,11 +905,9 @@ final class ChatStore: ObservableObject {
         applyDeltaBatch(batch)
     }
     private func messageContent(convID: String, msgID: String) -> String {
-        if liveStream.convID == convID, liveStream.msgID == msgID { return liveStream.text }
-        return conversations.first { $0.id == convID }?.messages.first { $0.id == msgID }?.content ?? ""
+        conversations.first { $0.id == convID }?.messages.first { $0.id == msgID }?.content ?? ""
     }
     private func setMessageContent(_ text: String, convID: String, msgID: String) {
-        if liveStream.convID == convID, liveStream.msgID == msgID { liveStream.text = text }
         guard let i = conversations.firstIndex(where: { $0.id == convID }),
               let j = conversations[i].messages.firstIndex(where: { $0.id == msgID }) else { return }
         conversations[i].messages[j].content = text
@@ -1156,6 +1143,17 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    nonisolated private static func singlePayload(_ single: ProviderConfig) -> [String: Any] {
+        var d: [String: Any] = ["baseUrl": single.baseUrl, "apiKey": single.apiKey,
+                                "model": single.model, "models": single.models,
+                                "thinkingEffort": single.thinkingEffort?.rawValue ?? "default",
+                                "thinkingUnsupportedModels": single.thinkingUnsupportedModels ?? []]
+        if let r = single.currentRatio { d["ratio"] = r; d["modelRatio"] = r }
+        if let ratios = single.ratios, !ratios.isEmpty { d["ratios"] = ratios }
+        if !single.ratioGroup.isEmpty { d["ratioGroup"] = single.ratioGroup }
+        return d
+    }
+
     nonisolated private static func settingsPayload(
         providers: [AIFamily: ProviderConfig], single: ProviderConfig,
         mode: APIMode) -> [String: Any] {
@@ -1170,15 +1168,13 @@ final class ChatStore: ObservableObject {
                                     "thinkingEffort": p.thinkingEffort?.rawValue ?? "default",
                                     // 不支持标记随设置同步，换设备也不用再试错一次
                                     "thinkingUnsupportedModels": p.thinkingUnsupportedModels ?? []]
-            if let r = p.ratio { d["ratio"] = r; d["modelRatio"] = r }
+            if let r = p.currentRatio { d["ratio"] = r; d["modelRatio"] = r }
+            if let ratios = p.ratios, !ratios.isEmpty { d["ratios"] = ratios }
             if !p.ratioGroup.isEmpty { d["ratioGroup"] = p.ratioGroup }
             provs[f.rawValue] = d
         }
         return ["version": 2, "mode": mode.rawValue, "providers": provs,
-                "single": ["baseUrl": single.baseUrl, "apiKey": single.apiKey,
-                           "model": single.model, "models": single.models,
-                           "thinkingEffort": single.thinkingEffort?.rawValue ?? "default",
-                           "thinkingUnsupportedModels": single.thinkingUnsupportedModels ?? []]]
+                "single": singlePayload(single)]
     }
 
     private func applyCloudSettings(_ raw: Any,
@@ -1212,6 +1208,13 @@ final class ChatStore: ObservableObject {
                     (p.thinkingUnsupportedModels ?? []) + list))
             }
             if let r = (v["ratio"] as? NSNumber)?.doubleValue { p.ratio = r }
+            if let raw = v["ratios"] as? [String: Any] {
+                var ratios: [String: Double] = [:]
+                for (k, val) in raw {
+                    if let d = (val as? NSNumber)?.doubleValue, d > 0 { ratios[k] = d }
+                }
+                if !ratios.isEmpty { p.ratios = ratios }
+            }
             if let g = v["ratioGroup"] as? String { p.ratioGroup = g }
             providers[f] = p
             if p.isConfigured { anyConfigured = true }
@@ -1233,6 +1236,15 @@ final class ChatStore: ObservableObject {
                 single.thinkingUnsupportedModels = Array(Set(
                     (single.thinkingUnsupportedModels ?? []) + list))
             }
+            if let r = (s["ratio"] as? NSNumber)?.doubleValue { single.ratio = r }
+            if let raw = s["ratios"] as? [String: Any] {
+                var ratios: [String: Double] = [:]
+                for (k, val) in raw {
+                    if let d = (val as? NSNumber)?.doubleValue, d > 0 { ratios[k] = d }
+                }
+                if !ratios.isEmpty { single.ratios = ratios }
+            }
+            if let g = s["ratioGroup"] as? String { single.ratioGroup = g }
         }
         if !modeChangedDuringSync {
             if anyConfigured { mode = .multi }
@@ -1547,14 +1559,18 @@ final class ChatStore: ObservableObject {
         schedulePush()
     }
 
-    nonisolated private static func decodeLocalState(at url: URL) -> LocalState? {
-        guard let data = try? Data(contentsOf: url),
-              let state = try? JSONDecoder().decode(LocalState.self, from: data)
-        else { return nil }
-        return state
-    }
-
-    private func applyLocalKeys() {
+    private func loadLocal() {
+        if let data = try? Data(contentsOf: storageURL),
+           let state = try? JSONDecoder().decode(LocalState.self, from: data) {
+            conversations = state.conversations
+            selectedConversationID = state.selectedConversationID
+            mode = state.mode
+            selectedFamily = state.selectedFamily
+            single = state.single
+            for (k, v) in state.providers {
+                if let f = AIFamily(rawValue: k) { providers[f] = v }
+            }
+        }
         for f in AIFamily.allCases {
             var p = providers[f] ?? ProviderConfig()
             p.apiKey = KeychainStore.load(account: "api-key-\(f.rawValue)")

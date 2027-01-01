@@ -24,15 +24,12 @@ enum APIError: LocalizedError {
 /// 防重复扣费：401/429/超时不重试；200 但没解析到文本不换格式重发；
 /// 只有 400/404/405/422 等明确未生成的格式错误才换 Anthropic 格式。
 struct APIClient {
-    /// 全 App 共用一个会话：复用连接（含流式 SSE），避免每次请求新建
-    /// URLSession/配置带来的握手开销和内存抖动。
-    private static let sharedSession: URLSession = {
+    private var session: URLSession {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 180        // 连续 180 秒一个字都不出才断
         cfg.timeoutIntervalForResource = 7200      // 总时长接近不限制
         return URLSession(configuration: cfg)
-    }()
-    private var session: URLSession { Self.sharedSession }
+    }
 
     static func cleanKey(_ raw: String) -> String {
         var key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -326,5 +323,27 @@ struct CloudClient {
 
     func putData(token: String, kind: String, data: Any) async throws {
         _ = try await call(path: "/api/me/\(kind)", method: "PUT", token: token, body: ["data": data])
+    }
+
+    /// 检测模型 + 实时读倍率（与网页后台/后台 APP 同一接口
+    /// POST api/me/models）：服务端用地址/密钥拉模型列表并读
+    /// 中转站倍率，只拉列表不耗对话额度。返回每模型倍率表；
+    /// 中转站没给倍率时 ratios 为空，界面显示「倍率 未知」不编造。
+    func detectModels(token: String, provider: String, baseUrl: String,
+                      apiKey: String) async throws
+        -> (models: [String], ratios: [String: Double], ratio: Double?, group: String) {
+        let obj = try await call(
+            path: "/api/me/models", method: "POST", token: token,
+            body: ["provider": provider, "baseUrl": baseUrl, "apiKey": apiKey])
+        let models = (obj["models"] as? [String]) ?? []
+        var ratios: [String: Double] = [:]
+        if let raw = obj["ratios"] as? [String: Any] {
+            for (k, v) in raw {
+                if let d = (v as? NSNumber)?.doubleValue, d > 0 { ratios[k] = d }
+            }
+        }
+        let ratio = (obj["ratio"] as? NSNumber)?.doubleValue
+        let group = (obj["group"] as? String) ?? ""
+        return (models, ratios, ratio, group)
     }
 }
