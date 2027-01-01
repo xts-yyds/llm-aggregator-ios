@@ -44,6 +44,33 @@ struct FamilyAvatar: View {
     }
 }
 
+/// 身份不明的旧回复头像：通用 AI 图标，绝不借当前选中 AI 的脸
+struct UnknownFamilyAvatar: View {
+    var size: CGFloat = 36
+    var body: some View {
+        Image(systemName: "sparkles")
+            .font(.system(size: size * 0.45, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: size, height: size)
+            .background(Color(.secondarySystemBackground))
+            .clipShape(Circle())
+            .accessibilityHidden(true)
+    }
+}
+
+/// 按固定身份显示头像：有身份显示那家，身份不明显示通用图标
+struct MessageFamilyAvatar: View {
+    let family: AIFamily?
+    var size: CGFloat = 36
+    var body: some View {
+        if let family {
+            FamilyAvatar(family: family, size: size)
+        } else {
+            UnknownFamilyAvatar(size: size)
+        }
+    }
+}
+
 // MARK: - 液态玻璃弹窗（sheet 背景 + 自定义对话框，替代旧式系统弹窗）
 // 只用静态材质 + 渐变高光，不加无限动画/大半径模糊，避免重蹈掉帧。
 
@@ -369,9 +396,8 @@ struct ContentView: View {
                             if let handover = handoverByMessageID[message.id] {
                                 handoverDivider(handover, pending: false)
                             }
-                            MessageRow(message: message,
-                                       conversationFamily: store.currentConversation?.family
-                                           ?? store.selectedFamily)
+                            // 每条回复只认消息自己的固定身份，不传对话/当前选中兜底
+                            MessageRow(message: message)
                                 .equatable()
                                 .id(message.id)
                         }
@@ -423,11 +449,12 @@ struct ContentView: View {
     /// 记下这一句的 AI。上下一致、同一家连说多句都不在表里，不提示。
     /// 每条消息的身份冻结在消息本身，不看当前选中的 AI。
     private var handoverByMessageID: [String: AIFamily] {
-        let convFamily = store.currentConversation?.family ?? store.selectedFamily
         var result: [String: AIFamily] = [:]
         var previousFamily: AIFamily? = nil
         for message in messages where message.role == .assistant {
-            let family = message.family ?? convFamily
+            // 只认消息自己的固定身份（family 优先，缺了按自己 model 推断）；
+            // 身份不明不参与接手判定，更不拿对话/当前选中 AI 猜
+            guard let family = message.resolvedFamily else { continue }
             if let previousFamily, previousFamily != family {
                 result[message.id] = family
             }
@@ -436,19 +463,26 @@ struct ContentView: View {
         return result
     }
 
-    /// 接手提示：pending=true 是「下一句由谁接手」，false 是已接手的那一句。
+    /// 接手提示：pending=true 是「下一句由谁接手回复」，false 是已接手的那一句。
+    /// 胶囊必须完整显示全文（如「下一句由大小姐接手回复」），禁止省略号截断：
+    /// 不设 lineLimit(1)，文字可换行，胶囊优先占宽、两侧横线先让位，
+    /// 手机窄屏/大字体下胶囊变宽或换行也把全文显示完。
     private func handoverDivider(_ family: AIFamily, pending: Bool) -> some View {
         let text = pending
-            ? "下一句由\(family.nickname) \(family.originalName) 接手"
-            : "\(family.nickname) \(family.originalName) 接手"
+            ? "下一句由\(family.nickname)接手回复"
+            : "\(family.nickname)接手回复"
         return HStack(spacing: 10) {
-            Rectangle().fill(Color(.separator)).frame(height: 0.5)
+            Rectangle().fill(Color(.separator))
+                .frame(minWidth: 8, maxWidth: .infinity)
+                .frame(height: 0.5)
             HStack(spacing: 6) {
                 FamilyAvatar(family: family, size: 20)
                 Text(text)
                     .font(.app(.footnote, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -456,7 +490,10 @@ struct ContentView: View {
             .overlay {
                 Capsule().strokeBorder(family.primary.opacity(0.45), lineWidth: 0.8)
             }
-            Rectangle().fill(Color(.separator)).frame(height: 0.5)
+            .layoutPriority(2)
+            Rectangle().fill(Color(.separator))
+                .frame(minWidth: 8, maxWidth: .infinity)
+                .frame(height: 0.5)
         }
         .frame(maxWidth: .infinity)
         .accessibilityLabel(text)
@@ -494,7 +531,7 @@ struct ContentView: View {
     private var typingRow: some View {
         HStack(alignment: .top, spacing: 10) {
             // 生成中头像冻结为这条消息当时的 AI，中途切换不换脸
-            FamilyAvatar(family: messages.last?.family ?? store.selectedFamily, size: 30)
+            MessageFamilyAvatar(family: messages.last?.resolvedFamily, size: 30)
             ProgressView()
                 .controlSize(.small)
                 .padding(.top, 6)
@@ -590,13 +627,15 @@ struct ContentView: View {
 
 struct MessageRow: View, Equatable {
     static func == (a: MessageRow, b: MessageRow) -> Bool {
-        a.message == b.message && a.conversationFamily == b.conversationFamily
+        a.message == b.message
     }
     let message: ChatMessage
-    /// 旧消息没存身份时回退到所属对话的 family——不随当前选中的 AI 变化
-    let conversationFamily: AIFamily
 
-    private var family: AIFamily { message.family ?? conversationFamily }
+    /// 固定身份：只认这条消息自己的 family，缺了只按它自己的 model 推断；
+    /// 都没有为 nil（通用 AI 显示）。切换当前 AI/模型、刷新、重开对话都不变。
+    private var family: AIFamily? { message.resolvedFamily }
+    private var primary: Color { family?.primary ?? Color.accentColor }
+    private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
 
     var body: some View {
         if message.role == .user {
@@ -612,28 +651,28 @@ struct MessageRow: View, Equatable {
                     .background {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(LinearGradient(
-                                colors: [family.primary, family.primary.opacity(0.82)],
+                                colors: [primary, primary.opacity(0.82)],
                                 startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
                     }
-                    .shadow(color: family.primary.opacity(0.25), radius: 6, y: 2)
+                    .shadow(color: primary.opacity(0.25), radius: 6, y: 2)
             }
         } else {
             HStack(alignment: .top, spacing: 10) {
-                FamilyAvatar(family: family, size: 30)
+                MessageFamilyAvatar(family: family, size: 30)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(family.nickname)
+                        Text(family?.nickname ?? "AI")
                             .font(.app(.footnote, weight: .semibold))
                             .foregroundStyle(.secondary)
                         if let model = message.model, !model.isEmpty {
                             Text(dispModel(model))
                                 .font(.app(.caption))
                                 .foregroundStyle(.tertiary)
-                                .lineLimit(1)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     Group {
@@ -653,7 +692,7 @@ struct MessageRow: View, Equatable {
                             .strokeBorder(
                                 LinearGradient(
                                     colors: [Color.white.opacity(0.55),
-                                             family.primary.opacity(0.35),
+                                             primary.opacity(0.35),
                                              Color(.separator)],
                                     startPoint: .topLeading, endPoint: .bottomTrailing),
                                 lineWidth: 0.9)
@@ -672,8 +711,8 @@ struct MessageRow: View, Equatable {
                 .fill(Color(.secondarySystemBackground))
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(LinearGradient(
-                    colors: [family.primary.opacity(0.16),
-                             family.secondary.opacity(0.07),
+                    colors: [primary.opacity(0.16),
+                             secondary.opacity(0.07),
                              Color.clear],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -689,7 +728,7 @@ struct MessageRow: View, Equatable {
 
 struct RichContentView: View {
     let text: String
-    let family: AIFamily
+    let family: AIFamily?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -789,7 +828,8 @@ struct MediaRow: View {
 struct CodeBlockView: View {
     let lang: String
     let code: String
-    let family: AIFamily
+    let family: AIFamily?
+    private var primary: Color { family?.primary ?? Color.accentColor }
     @State private var showFullCode = false
     @State private var showPreview = false
     @State private var copied = false
@@ -806,7 +846,7 @@ struct CodeBlockView: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.footnote.weight(.semibold))
-                .foregroundStyle(family.primary)
+                .foregroundStyle(primary)
                 .frame(width: 34, height: 34)
                 .background(Color.primary.opacity(0.06), in: Circle())
                 .contentShape(Circle())
@@ -820,7 +860,7 @@ struct CodeBlockView: View {
             HStack(spacing: 8) {
                 Image(systemName: isHTML ? "globe" : "chevron.left.forwardslash.chevron.right")
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(family.primary)
+                    .foregroundStyle(primary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.app(.footnote, weight: .semibold))
@@ -1112,12 +1152,12 @@ struct HistoryView: View {
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                FamilyAvatar(family: conv.messages.last(where: { $0.role == .assistant })?.family ?? conv.family, size: 40)
+                // 标题标注固定为命名/第一句回复那家，不跟最后一句或当前选中走
+                MessageFamilyAvatar(family: conv.labelFamily, size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(conv.title)
                         .font(.app(.body, weight: .medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                     if !conv.lastPreview.isEmpty {
                         Text(conv.lastPreview)
@@ -1128,7 +1168,7 @@ struct HistoryView: View {
                     Text(metaLine(conv))
                         .font(.app(.caption))
                         .foregroundStyle(.tertiary)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 if conv.id == store.currentConversation?.id {
@@ -1176,7 +1216,8 @@ struct HistoryView: View {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "M月d日 HH:mm"
-        let model = conv.model.isEmpty ? conv.family.nickname : dispModel(conv.model)
+        // 标注模型固定为第一句回复当时用的，不跟最新一家/当前选中走
+        let model = conv.labelModel.map(dispModel) ?? conv.labelFamily?.nickname ?? "AI"
         return "\(model) · \(conv.messages.count) 条 · \(formatter.string(from: date))"
     }
 }

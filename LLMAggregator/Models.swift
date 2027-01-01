@@ -75,6 +75,8 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         }
     }
 
+    /// 只按模型名本身判断是哪一家（旧消息缺 family 时唯一的推断依据）。
+    /// 绝不拿当前选中的 AI / 对话当前 family 来猜旧回复是谁说的。
     static func matching(modelID: String) -> AIFamily? {
         let m = modelID.lowercased()
         if m.contains("claude") || m.contains("anthropic") { return .claude }
@@ -84,8 +86,30 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         if m.contains("grok") { return .grok }
         if m.contains("kimi") || m.contains("moonshot") { return .kimi }
         if m.contains("qwen") || m.contains("qwq") { return .qwen }
-        if m.contains("gpt") || m.contains("openai") || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4") { return .gpt }
+        if m.contains("gpt") || m.contains("chatgpt") || m.contains("openai")
+            || m.hasPrefix("o1") || m.hasPrefix("o3") || m.hasPrefix("o4")
+            || m.contains("/o1") || m.contains("/o3") || m.contains("/o4") { return .gpt }
         return nil
+    }
+
+    /// 解析云端/旧数据里存的身份字符串：rawValue、外号、原名、常见别名都认。
+    /// 认不出来返回 nil（宁可显示通用 AI，也不猜成别家）。
+    static func fromStored(_ raw: String?) -> AIFamily? {
+        guard let raw else { return nil }
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return nil }
+        if let f = AIFamily(rawValue: s.lowercased()) { return f }
+        for f in AIFamily.allCases where s == f.nickname || s == f.originalName {
+            return f
+        }
+        switch s.lowercased() {
+        case "anthropic": return .claude
+        case "openai", "chatgpt": return .gpt
+        case "zhipu", "chatglm", "智谱": return .glm
+        case "moonshot", "月之暗面": return .kimi
+        case "qwen", "千问": return .qwen
+        default: return nil
+        }
     }
 }
 
@@ -121,11 +145,21 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var content: String
     var createdAt: Double = Date().timeIntervalSince1970 * 1000
     var partial: Bool = false
-    /// 这条消息当时是哪家 AI 说的（外号身份随消息走，切换 AI 不改旧消息头像/名字）。
-    /// 旧数据没有这个字段时为 nil，渲染时回退到所属对话的 family，同样不随当前选择变化。
+    /// 这条消息当时是哪家 AI 说的（身份随消息走、固定不变：谁回复显示谁的头像，
+    /// 切换当前 AI/模型、同步合并、刷新、重开对话都不许把旧回复改标成别家）。
+    /// 已有明确 family 时永远以它为准，不被当前选中 family / 对话 family 覆盖。
     var family: AIFamily? = nil
-    /// 这条消息当时用的模型名（只作显示，旧数据为 nil）
+    /// 这条消息当时用的模型名（固定随消息走，旧数据为 nil）
     var model: String? = nil
+
+    /// 渲染/标注用的固定身份：先看消息自己存的 family；
+    /// 旧数据缺 family 时只按这条消息自己的 model 推断；
+    /// 两样都没有就为 nil（通用 AI 显示），绝不按当前选中 AI 或对话当前 family 猜。
+    var resolvedFamily: AIFamily? {
+        if let family { return family }
+        guard let model, !model.isEmpty else { return nil }
+        return AIFamily.matching(modelID: model)
+    }
 }
 
 struct Conversation: Identifiable, Codable, Equatable {
@@ -137,8 +171,32 @@ struct Conversation: Identifiable, Codable, Equatable {
     var updatedAt: Double = Date().timeIntervalSince1970 * 1000
     var deletedAt: Double? = nil
     var manualTitle: Bool = false
+    /// 标题/命名当时是哪家出的（固定不变；旧数据为 nil 时按第一句助手回复认定）。
+    /// 之后切 AI、别家接手回复、同步合并都不许把标题标注改成别家。
+    var titleFamily: AIFamily? = nil
 
     var isDeleted: Bool { (deletedAt ?? 0) > 0 }
+
+    /// 第一条助手回复（对话的起源标注以它为准，不跟最后一句/当前选中走）
+    var firstAssistant: ChatMessage? { messages.first { $0.role == .assistant } }
+    var lastAssistant: ChatMessage? { messages.last { $0.role == .assistant } }
+
+    /// 历史列表/标题旁的固定标注头像：命名那家 → 第一句回复那家；
+    /// 还没人回复的空对话才用创建时那家；已回复但身份不明时为 nil（通用显示，不猜）。
+    var labelFamily: AIFamily? {
+        if let titleFamily { return titleFamily }
+        if let firstAssistant { return firstAssistant.resolvedFamily }
+        return messages.isEmpty ? family : nil
+    }
+
+    /// 历史列表固定标注的模型名：第一句回复当时用的模型，不跟最新模型/当前选中走。
+    var labelModel: String? {
+        if let firstAssistant {
+            guard let m = firstAssistant.model, !m.isEmpty else { return nil }
+            return m
+        }
+        return model.isEmpty ? nil : model
+    }
     var lastPreview: String {
         let t = messages.last?.content ?? ""
         return t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)

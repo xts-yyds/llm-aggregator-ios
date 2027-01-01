@@ -58,7 +58,7 @@ final class ChatStore: ObservableObject {
         loadLocal()
         cloudToken = KeychainStore.load(account: "cloud-token")
         username = UserDefaults.standard.string(forKey: "cloud-username") ?? ""
-        backfillMessageFamilies()
+        if backfillMessageFamilies() { persistLocal() }
         // 切换 AI 不换对话：恢复上次那一段原样打开，哪怕当前选中的 AI
         // 和上一句不是同一家，也只在列表末尾提示下一句由谁接手。
         if conversations.first(where: { $0.id == selectedConversationID && !$0.isDeleted }) == nil {
@@ -73,18 +73,25 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// 旧消息没有身份字段：按所属对话的 family 补上并冻结，之后切 AI 不再全换头像
-    private func backfillMessageFamilies() {
+    /// 旧消息没有身份字段：只能按这条消息自己的 model 推断并冻结。
+    /// 绝不按当前选中的 AI、也不按对话当前 family 补——那会把龙娘的旧回复
+    /// 标成大小姐（主人说的串标）。model 也推断不出来就保持 nil，通用显示。
+    /// 已有明确 family 的消息一个字都不动。返回是否有改动。
+    @discardableResult
+    private func backfillMessageFamilies() -> Bool {
+        var changed = false
         for i in conversations.indices {
             for j in conversations[i].messages.indices
             where conversations[i].messages[j].role == .assistant
                 && conversations[i].messages[j].family == nil {
-                conversations[i].messages[j].family = conversations[i].family
-                if conversations[i].messages[j].model == nil, !conversations[i].model.isEmpty {
-                    conversations[i].messages[j].model = conversations[i].model
+                if let model = conversations[i].messages[j].model, !model.isEmpty,
+                   let inferred = AIFamily.matching(modelID: model) {
+                    conversations[i].messages[j].family = inferred
+                    changed = true
                 }
             }
         }
+        return changed
     }
 
     /// 新建一段空对话（只在主人点新对话、或一段对话都没有时调用；
@@ -100,7 +107,8 @@ final class ChatStore: ObservableObject {
     var lastAssistantFamily: AIFamily? {
         guard let conv = currentConversation,
               let last = conv.messages.last(where: { $0.role == .assistant }) else { return nil }
-        return last.family ?? conv.family
+        // 只认这条消息自己的固定身份，不回退对话当前 family / 当前选中 AI
+        return last.resolvedFamily
     }
 
     /// 下一句待接手提示：只有当前选中的 AI 与上一句助手不是同一家时才有值。
@@ -163,15 +171,24 @@ final class ChatStore: ObservableObject {
         selectedConversationID = conv.id
         // 打开一段对话，默认由上一句那家继续说，不冒接手提示；
         // 之后主人切换 AI 仍在同一段对话里接手，不跳走。
+        // 上一句身份只认消息自己的 family/model；身份不明就不动当前选择，
+        // 绝不拿对话当前 family 猜（猜错就会把旧回复/下一句标成别家）。
+        // 还没人回复的空对话才用创建时那家。
         let lastAssistant = conv.messages.last(where: { $0.role == .assistant })
-        let family = lastAssistant?.family ?? conv.family
-        selectedFamily = family
-        // 模型名立即跟上上一句当时用的模型，不用刷新
-        let model = lastAssistant?.model ?? conv.model
-        if mode == .multi, var p = providers[family], !model.isEmpty {
-            p.model = model; providers[family] = p
-        } else if mode == .single, !model.isEmpty {
-            single.model = model
+        let family = lastAssistant?.resolvedFamily
+            ?? (conv.messages.isEmpty ? conv.family : nil)
+        if let family { selectedFamily = family }
+        // 模型名只跟上一句当时用的模型（不拿对话最新 model 串家），立即显示不用刷新；
+        // 模型名明显属于别家时不写进这家的配置，避免配置串家。
+        let model = lastAssistant?.model ?? (conv.messages.isEmpty ? conv.model : nil)
+        if let model, !model.isEmpty {
+            let modelFamily = AIFamily.matching(modelID: model)
+            if mode == .multi, let family, var p = providers[family],
+               modelFamily == nil || modelFamily == family {
+                p.model = model; providers[family] = p
+            } else if mode == .single {
+                single.model = model
+            }
         }
         persistLocal()
     }
@@ -346,9 +363,16 @@ final class ChatStore: ObservableObject {
         if !conversations[i].manualTitle,
            conversations[i].messages.filter({ $0.role == .user }).count == 1 {
             conversations[i].title = autoTitle(from: trimmed)
+            // 命名标注固定为当时这家，之后切 AI/别家接手都不改标
+            if conversations[i].titleFamily == nil {
+                conversations[i].titleFamily = selectedFamily
+            }
         }
-        conversations[i].model = currentModel
-        // 对话归属在创建时定死，发送时不再覆盖（旧版覆盖是头像全换的根源之一）
+        // 对话的起源模型只在第一句定死；之后别家接手不覆盖，
+        // 历史列表标注不跟最新一家走（旧版每发一句覆盖是串标根源之一）
+        if conversations[i].messages.count == 1 || conversations[i].model.isEmpty {
+            conversations[i].model = currentModel
+        }
         conversations[i].updatedAt = nowMs()
         continueMessageID = nil
         persistAndPush()
@@ -377,19 +401,45 @@ final class ChatStore: ObservableObject {
 
     private func generate(convID: String, continuing: String?) async {
         defer { isSending = false; generatingID = nil; persistAndPush() }
-        let cfg = currentConfig
-        let model = currentModel
-        let family = selectedFamily   // 生成开始时定死身份，中途切 AI 也不改这条消息
+        var cfg = currentConfig
+        var model = currentModel
+        // 新回复生成开始时定死身份，中途切 AI 也不改这条消息的头像/标注
+        var family = selectedFamily
         var assistantID: String
         if let continuing {
             assistantID = continuing
             continueMessageID = nil
-            // 续写旧消息保留它原来的身份；旧数据没身份才补当前这家
+            // 续写的是旧回复：身份固定为原来那家，绝不因当前切了 AI 就改标。
+            // 缺 family 时只按这条消息自己的 model 推断并冻结，不补当前这家，
+            // 也不把当前模型写进旧消息。
             if let i = conversations.firstIndex(where: { $0.id == convID }),
-               let j = conversations[i].messages.firstIndex(where: { $0.id == continuing }),
-               conversations[i].messages[j].family == nil {
-                conversations[i].messages[j].family = family
-                conversations[i].messages[j].model = model
+               let j = conversations[i].messages.firstIndex(where: { $0.id == continuing }) {
+                let original = conversations[i].messages[j]
+                if original.family == nil, let inferred = original.resolvedFamily {
+                    conversations[i].messages[j].family = inferred
+                }
+                if let originalFamily = original.resolvedFamily {
+                    family = originalFamily
+                    // 续写也用原来那家的接口/模型接着写，不让别家顶着旧头像说话
+                    if mode == .multi {
+                        guard let p = providers[originalFamily], p.isConfigured else {
+                            continueMessageID = continuing
+                            showToast("\(originalFamily.nickname)的 API 还没填好，续写不了哦")
+                            return
+                        }
+                        cfg = p
+                        model = (original.model?.isEmpty == false ? original.model! : p.model)
+                    } else if let originalModel = original.model, !originalModel.isEmpty {
+                        model = originalModel
+                    }
+                }
+                // 身份不明（无 family、model 也推断不出）：保持不明、通用显示，
+                // 不把当前这家的头像安到旧回复上
+                if model.isEmpty {
+                    continueMessageID = continuing
+                    showToast("还没选模型，续写不了哦")
+                    return
+                }
             }
         } else {
             let msg = ChatMessage(role: .assistant, content: "", partial: true,
@@ -493,8 +543,9 @@ final class ChatStore: ObservableObject {
     }
     private func appendAssistant(_ text: String, to convID: String) {
         guard let i = conversations.firstIndex(where: { $0.id == convID }) else { return }
+        // 这是 App 自己的提示、不是哪家 AI 的回复：不借当前 AI 的头像/名字
         conversations[i].messages.append(ChatMessage(
-            role: .assistant, content: text, family: selectedFamily, model: currentModel))
+            role: .assistant, content: text, family: nil, model: nil))
         conversations[i].updatedAt = nowMs()
         persistAndPush()
     }
@@ -760,11 +811,13 @@ final class ChatStore: ObservableObject {
                     "messages": c.messages.map { m -> [String: Any] in
                         var md: [String: Any] = ["id": m.id, "role": m.role.rawValue,
                                                  "content": m.content, "createdAt": m.createdAt]
-                        if let family = m.family { md["family"] = family.rawValue }
+                        // 推云端也带固定身份：存的 family 优先，旧消息按自己 model 推断的也冻结带上
+                        if let family = m.resolvedFamily { md["family"] = family.rawValue }
                         if let model = m.model { md["model"] = model }
                         return md
                     }
                 ]
+                if let titleFamily = c.titleFamily { d["titleFamily"] = titleFamily.rawValue }
                 if let deleted = c.deletedAt { d["deletedAt"] = deleted }
                 return d
             }
@@ -785,10 +838,16 @@ final class ChatStore: ObservableObject {
             guard let id = item["id"] as? String else { continue }
             let updated = (item["updatedAt"] as? NSNumber)?.doubleValue ?? 0
             if let at = tomb[id], updated <= at { continue }
-            let convFamily = AIFamily(rawValue: (item["family"] as? String) ?? "")
-                ?? AIFamily.matching(modelID: (item["model"] as? String) ?? "") ?? .claude
             let localIndex = conversations.firstIndex(where: { $0.id == id })
-            let localMessages = localIndex.map { conversations[$0].messages } ?? []
+            let localConv = localIndex.map { conversations[$0] }
+            let localMessages = localConv?.messages ?? []
+            // 对话起源标注固定：本地已有的不被云端覆盖；本地没有才用云端存的，
+            // 再没有才按对话起源模型推断。注意这只是对话标注兜底，
+            // 绝不拿它给单条旧回复定身份（见下面消息合并）。
+            let convFamily = localConv?.family
+                ?? AIFamily.fromStored(item["family"] as? String)
+                ?? AIFamily.matching(modelID: (item["model"] as? String) ?? "")
+                ?? .claude
             let msgs: [ChatMessage] = ((item["messages"] as? [[String: Any]]) ?? []).map { m in
                 let msgID = (m["id"] as? String) ?? UUID().uuidString
                 var content = (m["content"] as? String) ?? ""
@@ -806,29 +865,54 @@ final class ChatStore: ObservableObject {
                     }
                 }
                 let role = ChatMessage.Role(rawValue: (m["role"] as? String) ?? "assistant") ?? .assistant
-                let family = AIFamily(rawValue: (m["family"] as? String) ?? "")
-                    ?? AIFamily(rawValue: (m["ai"] as? String) ?? "")
-                    ?? AIFamily(rawValue: (m["provider"] as? String) ?? "")
-                    ?? localMessages.first(where: { $0.id == msgID })?.family
-                    ?? (role == .assistant ? convFamily : nil)
+                let localMsg = localMessages.first(where: { $0.id == msgID })
+                // 身份合并铁律：谁回复显示谁，固定不变。
+                // 1) 本地已冻结的明确 family 不被云端/当前选中/对话 family 覆盖；
+                // 2) 本地没有、云端有明确 family/ai/provider，用云端的；
+                // 3) 两边都没有，只按这条消息自己的 model 推断；
+                // 4) 还推断不出就 nil 通用显示，绝不按对话当前 family 或当前选中 AI 猜。
+                // 本地与云端明确身份冲突时，用消息自己的 model 裁决（model 与哪边一致用哪边），
+                // model 也裁决不了就保留本地已冻结的那份。
+                let cloudFamily = AIFamily.fromStored(m["family"] as? String)
+                    ?? AIFamily.fromStored(m["ai"] as? String)
+                    ?? AIFamily.fromStored(m["provider"] as? String)
+                // 模型同样固定：本地已存的优先，云端不覆盖
+                let model = localMsg?.model ?? (m["model"] as? String)
+                let modelFamily = model.flatMap { AIFamily.matching(modelID: $0) }
+                let family: AIFamily?
+                if let localFamily = localMsg?.family, let cloudFamily, localFamily != cloudFamily {
+                    family = (modelFamily == cloudFamily) ? cloudFamily : localFamily
+                } else {
+                    family = localMsg?.family ?? cloudFamily
+                        ?? (role == .assistant ? modelFamily : nil)
+                }
                 return ChatMessage(
                     id: msgID,
                     role: role,
                     content: content,
                     createdAt: (m["createdAt"] as? NSNumber)?.doubleValue ?? updated,
                     family: family,
-                    model: (m["model"] as? String)
-                        ?? localMessages.first(where: { $0.id == msgID })?.model)
+                    model: model)
             }
+            // 标题/命名标注固定：本地手动改过的标题不被云端冲掉，
+            // 命名那家本地有就保留本地，没有才用云端的 titleFamily。
+            let cloudManualTitle = (item["manualTitle"] as? Bool) ?? false
+            let keepLocalTitle = localConv?.manualTitle == true && !cloudManualTitle
             var conv = Conversation(
                 id: id,
-                title: (item["title"] as? String) ?? "新对话",
-                model: (item["model"] as? String) ?? "",
+                title: keepLocalTitle ? (localConv?.title ?? "新对话")
+                    : ((item["title"] as? String) ?? localConv?.title ?? "新对话"),
+                // 起源模型固定：本地已有的不被云端最新模型覆盖
+                model: (localConv?.model.isEmpty == false ? localConv!.model
+                    : ((item["model"] as? String) ?? "")),
                 family: convFamily,
                 messages: msgs,
                 updatedAt: updated,
                 deletedAt: (item["deletedAt"] as? NSNumber)?.doubleValue,
-                manualTitle: (item["manualTitle"] as? Bool) ?? false)
+                manualTitle: cloudManualTitle || (localConv?.manualTitle ?? false),
+                titleFamily: localConv?.titleFamily
+                    ?? AIFamily.fromStored(item["titleFamily"] as? String)
+                    ?? AIFamily.fromStored(item["title_family"] as? String))
             if let i = localIndex {
                 if conv.updatedAt > conversations[i].updatedAt {
                     // 云端这份若丢了本地已有的消息，补回来再替换，交付不消失
@@ -859,9 +943,13 @@ final class ChatStore: ObservableObject {
            let activeId = dict["activeId"] as? String,
            let active = conversations.first(where: { $0.id == activeId && !$0.isDeleted }) {
             selectedConversationID = activeId
-            // 由上一句那家继续，不因同步冒出接手提示
-            selectedFamily = active.messages.last(where: { $0.role == .assistant })?.family
-                ?? active.family
+            // 由上一句那家继续，不因同步冒出接手提示；上一句身份只认消息自己，
+            // 身份不明就不动当前选择（空对话才用创建时那家），不拿对话 family 猜
+            if let lastFamily = active.lastAssistant?.resolvedFamily {
+                selectedFamily = lastFamily
+            } else if active.messages.isEmpty {
+                selectedFamily = active.family
+            }
         }
         // 当前对话若被合并删掉/截断，落到最近一段（不分哪家），没有才建空对话
         if conversations.first(where: { $0.id == selectedConversationID && !$0.isDeleted }) == nil {
