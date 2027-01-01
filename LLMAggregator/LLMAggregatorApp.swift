@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import QuartzCore
-import CoreText
 
 /// 高刷锁最高：CADisplayLink 以 preferredFrameRateRange
 /// （minimum 80 / preferred 120 / maximum 120）常驻主 RunLoop，
@@ -50,7 +49,6 @@ struct LLMAggregatorApp: App {
     @StateObject private var store = ChatStore()
 
     init() {
-        Self.registerBundledFont()
         HighRefreshLock.shared.start()
     }
 
@@ -62,9 +60,4 @@ struct LLMAggregatorApp: App {
         }
     }
 
-    /// 班马楷体已在 Info.plist 的 UIAppFonts 注册，这里再运行时注册一遍兜底
-    private static func registerBundledFont() {
-        guard let url = Bundle.main.url(forResource: "W5", withExtension: "ttf") else { return }
-        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-    }
 }
