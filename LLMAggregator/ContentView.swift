@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import AVKit
 
@@ -339,7 +340,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button {
-                store.selectFamily(family, notice: false)
+                store.selectFamily(family)
                 showSettings = true
             } label: {
                 Label("设置\(family.nickname)的 API", systemImage: "key")
@@ -359,27 +360,26 @@ struct ContentView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
-                    VStack(spacing: 0) {
-                        if let notice = store.switchNoticeFamily,
-                           store.switchNoticeConversationID == store.currentConversation?.id {
-                            switchDivider(notice)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 16)
-                        }
-                        emptyState
-                    }
+                    emptyState
                 } else {
                     LazyVStack(alignment: .leading, spacing: 20) {
-                        if let notice = store.switchNoticeFamily,
-                           store.switchNoticeConversationID == store.currentConversation?.id {
-                            switchDivider(notice)
-                        }
                         ForEach(messages) { message in
+                            // 接手分隔只在「上一句助手」与「这一句助手」不是同一家时
+                            // 出现一次；上下一致不提示，同一家连说多句也不重复提示。
+                            if let handover = handoverByMessageID[message.id] {
+                                handoverDivider(handover, pending: false)
+                            }
                             MessageRow(message: message,
                                        conversationFamily: store.currentConversation?.family
                                            ?? store.selectedFamily)
                                 .equatable()
                                 .id(message.id)
+                        }
+                        // 还没发下一句、但已切换到别家：末尾提示一次由谁接手；
+                        // 切回上一句那家，提示自动消失。
+                        if let pending = store.pendingHandoverFamily {
+                            handoverDivider(pending, pending: true)
+                                .id("handover-pending")
                         }
                         if store.isSending, messages.last?.content.isEmpty == true {
                             typingRow.id("typing")
@@ -406,17 +406,46 @@ struct ContentView: View {
             .onChange(of: messages.last?.content.count ?? 0) { _, _ in
                 if store.isSending { scrollToBottom(proxy, animated: false) }
             }
+            .onChange(of: store.pendingHandoverFamily) { _, pending in
+                if pending != nil {
+                    DispatchQueue.main.async {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            proxy.scrollTo("handover-pending", anchor: .bottom)
+                        }
+                    }
+                }
+            }
             .onAppear { scrollToBottom(proxy, animated: false) }
         }
     }
 
-    /// 切换 AI 的专门分隔提示：已切到大小姐 Claude 这样的明确提醒
-    private func switchDivider(_ family: AIFamily) -> some View {
-        HStack(spacing: 10) {
+    /// 需要在前面提示一次接手的消息：上一句助手与这一句助手不是同一家时，
+    /// 记下这一句的 AI。上下一致、同一家连说多句都不在表里，不提示。
+    /// 每条消息的身份冻结在消息本身，不看当前选中的 AI。
+    private var handoverByMessageID: [String: AIFamily] {
+        let convFamily = store.currentConversation?.family ?? store.selectedFamily
+        var result: [String: AIFamily] = [:]
+        var previousFamily: AIFamily? = nil
+        for message in messages where message.role == .assistant {
+            let family = message.family ?? convFamily
+            if let previousFamily, previousFamily != family {
+                result[message.id] = family
+            }
+            previousFamily = family
+        }
+        return result
+    }
+
+    /// 接手提示：pending=true 是「下一句由谁接手」，false 是已接手的那一句。
+    private func handoverDivider(_ family: AIFamily, pending: Bool) -> some View {
+        let text = pending
+            ? "下一句由\(family.nickname) \(family.originalName) 接手"
+            : "\(family.nickname) \(family.originalName) 接手"
+        return HStack(spacing: 10) {
             Rectangle().fill(Color(.separator)).frame(height: 0.5)
             HStack(spacing: 6) {
                 FamilyAvatar(family: family, size: 20)
-                Text("已切换到\(family.nickname) \(family.originalName)")
+                Text(text)
                     .font(.app(.footnote, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -430,7 +459,7 @@ struct ContentView: View {
             Rectangle().fill(Color(.separator)).frame(height: 0.5)
         }
         .frame(maxWidth: .infinity)
-        .accessibilityLabel("已切换到\(family.nickname) \(family.originalName)")
+        .accessibilityLabel(text)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -464,7 +493,8 @@ struct ContentView: View {
 
     private var typingRow: some View {
         HStack(alignment: .top, spacing: 10) {
-            FamilyAvatar(family: store.selectedFamily, size: 30)
+            // 生成中头像冻结为这条消息当时的 AI，中途切换不换脸
+            FamilyAvatar(family: messages.last?.family ?? store.selectedFamily, size: 30)
             ProgressView()
                 .controlSize(.small)
                 .padding(.top, 6)
@@ -826,15 +856,12 @@ struct CodeBlockView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ScrollView([.vertical, .horizontal]) {
-                    Text(code)
-                        .font(.system(.footnote, design: .monospaced))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(12)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: 240)
+                // 用 UITextView 渲染代码：第一份 HTML 往往最长，
+                // SwiftUI Text + fixedSize 遇到超长行/大段代码会整块空白
+                // （只剩一个空对话框），UITextView 不会，第一份和第二份一样显示。
+                CodeTextView(code: code)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 240)
             }
         }
         .background(Color(.secondarySystemBackground))
@@ -852,6 +879,37 @@ struct CodeBlockView: View {
     }
 }
 
+/// 代码文本视图（UITextView）：超长行/大段 HTML 也完整渲染、可选中复制，
+/// 流式增长时只在内容变化时更新并保留滚动位置，不整卡重建。
+struct CodeTextView: UIViewRepresentable {
+    let code: String
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        view.textColor = .label
+        view.backgroundColor = .clear
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        view.textContainer.lineFragmentPadding = 0
+        view.alwaysBounceVertical = true
+        view.showsVerticalScrollIndicator = true
+        view.text = code
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        guard view.text != code else { return }
+        let offset = view.contentOffset
+        view.text = code
+        view.layoutIfNeeded()
+        // 保留主人正在看的位置；内容变长不把视图拽回顶部
+        let maxY = max(0, view.contentSize.height - view.bounds.height)
+        view.contentOffset = CGPoint(x: offset.x, y: min(offset.y, maxY))
+    }
+}
+
 struct FullCodeView: View {
     let title: String
     let code: String
@@ -860,13 +918,8 @@ struct FullCodeView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView([.vertical, .horizontal]) {
-                Text(code)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            CodeTextView(code: code)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1059,7 +1112,7 @@ struct HistoryView: View {
             dismiss()
         } label: {
             HStack(spacing: 12) {
-                FamilyAvatar(family: conv.family, size: 40)
+                FamilyAvatar(family: conv.messages.last(where: { $0.role == .assistant })?.family ?? conv.family, size: 40)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(conv.title)
                         .font(.app(.body, weight: .medium))

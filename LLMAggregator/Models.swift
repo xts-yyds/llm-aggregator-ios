@@ -191,9 +191,13 @@ func deliveryTitle(lang: String, code: String) -> String {
 // MARK: - 富内容分段解析（正文 / 代码交付）
 // 旧版简单按 "```" 切分，遇到这些真实情况第一份交付就会看不到或变成裸文字：
 //  - 续写拼接时模型重启一遍 ```html 围栏，拼接后后半段被切成正文段；
-//  - 围栏未闭合（撞上限/断线）、四反引号围栏、``` html 带空格、~~~ 围栏；
+//  - 第一份 HTML 已写完（</html>）却没闭合围栏，紧接着第二份 ```html，
+//    旧逻辑把第二份吞进第一份，第一份整卡不显示、只剩一个空对话框；
+//  - 围栏未闭合（撞上限/断线）、四反引号围栏、``` html 带空格、~~~ 围栏、
+//    CRLF 行尾、引用式 > ```html；
 //  - 模型直接交付裸 HTML 文档、根本没写围栏。
-// 这里按行走状态机统一修复，旧历史消息重新渲染时也能看到代码。
+// 这里按行走状态机统一修复，旧历史消息重新渲染时也能看到代码，
+// 多份交付逐份出卡，第一份和第二份一样显示。
 
 enum RichSegment: Equatable {
     case text(String)
@@ -201,24 +205,29 @@ enum RichSegment: Equatable {
 }
 
 /// 识别一行是不是围栏：返回 (围栏字符, 个数, 后面的信息串)；不是围栏返回 nil。
-/// 允许最多 3 个前导空格；信息串里不能再含围栏字符本身（行内代码不是围栏）。
+/// 允许最多 3 个前导空格和引用前缀 "> "；信息串里不能再含围栏字符本身
+/// （行内代码不是围栏）。
 private func fenceInfo(_ line: String) -> (marker: Character, count: Int, info: String)? {
     var s = Substring(line)
+    if s.hasPrefix(">") {
+        s = s.dropFirst()
+        if s.first == " " { s = s.dropFirst() }
+    }
     var spaces = 0
     while s.first == " ", spaces < 4 { s = s.dropFirst(); spaces += 1 }
     guard spaces <= 3, let marker = s.first, marker == "`" || marker == "~" else { return nil }
     var count = 0
     while s.first == marker { s = s.dropFirst(); count += 1 }
     guard count >= 3 else { return nil }
-    let info = String(s).trimmingCharacters(in: .whitespaces)
+    let info = String(s).trimmingCharacters(in: .whitespacesAndNewlines)
     if info.contains(marker) { return nil }
     return (marker, count, info)
 }
 
-/// 从围栏信息串里取语言名：```html / ``` html / ```html title=x 都取 html
+/// 从围栏信息串里取语言名：```html / ``` html / ```HTML title=x 都取 html
 private func fenceLang(_ info: String) -> String {
     let first = info.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
-    return first.trimmingCharacters(in: CharacterSet(charactersIn: "{}.,"))
+    return first.trimmingCharacters(in: CharacterSet(charactersIn: "{}.,")).lowercased()
 }
 
 func parseRichSegments(_ text: String) -> [RichSegment] {
@@ -228,6 +237,7 @@ func parseRichSegments(_ text: String) -> [RichSegment] {
     var codeLines: [String]? = nil
     var codeLang = ""
     var codeMarker: Character = "`"
+    var codeFenceCount = 3
     var implicitHTML = false
 
     func flushText() {
@@ -241,29 +251,55 @@ func parseRichSegments(_ text: String) -> [RichSegment] {
         // 去掉首尾空行，但代码本体哪怕只有一行也保留；全空也保留成代码段，
         // 界面会显示占位而不是整段消失。
         var body = lines
-        while body.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeFirst() }
-        while body.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeLast() }
+        while body.first?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { body.removeFirst() }
+        while body.last?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true { body.removeLast() }
         segments.append(.code(lang: codeLang, code: body.joined(separator: "\n")))
         codeLines = nil
         codeLang = ""
+        implicitHTML = false
+    }
+    func startCode(marker: Character, count: Int, lang: String) {
+        codeLines = []
+        codeMarker = marker
+        codeFenceCount = count
+        codeLang = lang
         implicitHTML = false
     }
 
     for line in lines {
         if codeLines != nil {
             if let fence = fenceInfo(line), fence.marker == codeMarker {
+                if implicitHTML {
+                    // 裸 HTML 里的围栏行是代码内容本身，保留不丢
+                    codeLines?.append(line)
+                    continue
+                }
                 if fence.info.isEmpty {
-                    if implicitHTML {
-                        // 裸 HTML 里出现的空围栏行当代码内容保留，不提前结束
-                        codeLines?.append(line)
+                    // 闭合围栏个数要 >= 开头：````html 里出现的 ``` 是内容不是闭合
+                    if fence.count >= codeFenceCount {
+                        flushCode()
                     } else {
-                        flushCode()          // 正常闭合
+                        codeLines?.append(line)
                     }
                     continue
                 }
-                // 代码段里又出现带语言的围栏：多半是续写拼接时模型重启了围栏，
-                // 丢掉这行、继续当同一份代码，别把后半段切成正文。
-                if codeLang.isEmpty { codeLang = fenceLang(fence.info) }
+                if fence.count < codeFenceCount {
+                    codeLines?.append(line)   // 内嵌的短围栏示例，保留
+                    continue
+                }
+                // 代码段里又出现带语言的围栏，两种情况：
+                // 1) 本份 HTML 已经写完（有 </html>）→ 这是下一份交付的开头，
+                //    先把第一份出卡，再开第二份，两份都显示；
+                // 2) 还没写完 → 续写拼接时模型重启了围栏，丢掉这行、
+                //    继续当同一份代码，别把后半段切成正文。
+                let soFar = (codeLines ?? []).joined(separator: "\n").lowercased()
+                if soFar.contains("</html>") {
+                    flushCode()
+                    startCode(marker: fence.marker, count: fence.count,
+                              lang: fenceLang(fence.info))
+                } else if codeLang.isEmpty {
+                    codeLang = fenceLang(fence.info)
+                }
                 continue
             }
             codeLines?.append(line)
@@ -275,19 +311,17 @@ func parseRichSegments(_ text: String) -> [RichSegment] {
         // 不在代码段里
         if let fence = fenceInfo(line) {
             flushText()
-            codeLines = []
-            codeMarker = fence.marker
-            codeLang = fenceLang(fence.info)
-            implicitHTML = false
+            startCode(marker: fence.marker, count: fence.count, lang: fenceLang(fence.info))
             continue
         }
-        let trimmed = line.trimmingCharacters(in: .whitespaces).lowercased()
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if trimmed.hasPrefix("<!doctype html") || trimmed.hasPrefix("<html") {
             // 裸 HTML 文档交付（没写围栏）也当代码交付卡显示
             flushText()
             codeLines = [line]
             codeLang = "html"
             codeMarker = "`"
+            codeFenceCount = 3
             implicitHTML = true
             if trimmed.contains("</html>") { flushCode() }
             continue
@@ -297,4 +331,58 @@ func parseRichSegments(_ text: String) -> [RichSegment] {
     flushCode()   // 未闭合围栏：剩下的也照样是代码段，不消失
     flushText()
     return segments.isEmpty ? [.text(text)] : segments
+}
+
+/// 回复结尾是不是还卡在未闭合的代码围栏里（决定要不要自动续写）。
+/// 按分段解析同一套状态机判定，不再数 "```" 个数奇偶——
+/// 四反引号、~~~、续写重启围栏、正文里的行内 ``` 都不会误判，
+/// 第一份交付完整、第二份未闭合时也能正确续写第二份。
+func hasUnclosedCodeFence(_ text: String) -> Bool {
+    var inCode = false
+    var marker: Character = "`"
+    var fenceCount = 3
+    var implicitHTML = false
+    var sawHTMLClose = false
+    for line in text.components(separatedBy: "\n") {
+        if inCode {
+            if implicitHTML {
+                if line.lowercased().contains("</html>") {
+                    inCode = false
+                    implicitHTML = false
+                }
+                continue
+            }
+            if line.lowercased().contains("</html>") { sawHTMLClose = true }
+            if let fence = fenceInfo(line), fence.marker == marker, fence.count >= fenceCount {
+                if fence.info.isEmpty {
+                    inCode = false
+                    sawHTMLClose = false
+                } else if sawHTMLClose {
+                    // 第一份已写完、第二份刚开头：仍在代码段里，
+                    // 以第二份的围栏为准继续判定
+                    marker = fence.marker
+                    fenceCount = fence.count
+                    sawHTMLClose = false
+                }
+                // 否则是续写重启围栏：仍是同一份未闭合代码
+            }
+            continue
+        }
+        if let fence = fenceInfo(line) {
+            inCode = true
+            marker = fence.marker
+            fenceCount = fence.count
+            implicitHTML = false
+            sawHTMLClose = false
+            continue
+        }
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.hasPrefix("<!doctype html") || trimmed.hasPrefix("<html") {
+            if !trimmed.contains("</html>") {
+                inCode = true
+                implicitHTML = true
+            }
+        }
+    }
+    return inCode
 }

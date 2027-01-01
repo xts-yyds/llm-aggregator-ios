@@ -25,9 +25,6 @@ final class ChatStore: ObservableObject {
     @Published var loadingFamily: AIFamily? = nil
     @Published var providerStatus: [AIFamily: String] = [:]
     @Published var toastEvent: ToastEvent? = nil
-    /// 切换 AI 的专门提醒：界面在当前对话顶部显示分隔提示，发消息后消失（不写进历史/云端）
-    @Published var switchNoticeFamily: AIFamily? = nil
-    @Published var switchNoticeConversationID: String? = nil
     /// 最近一次检测模型失败原因（手动检测时界面自取显示；后台静默检测不弹提示）
     var lastDetectError = ""
 
@@ -47,8 +44,6 @@ final class ChatStore: ObservableObject {
     private var pushPending = false
     private var lastSyncAttemptAt = Date.distantPast
     private var purged: [[String: Any]] = []
-    /// 每家 AI 各自的当前对话 id：切到哪家就回到哪家的对话，不串话
-    private var familyConversationID: [String: String] = [:]
 
     func showToast(_ text: String) {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,14 +59,10 @@ final class ChatStore: ObservableObject {
         cloudToken = KeychainStore.load(account: "cloud-token")
         username = UserDefaults.standard.string(forKey: "cloud-username") ?? ""
         backfillMessageFamilies()
-        // 当前对话必须属于当前选中的 AI；对不上就切到这家自己的对话（没有就新建空对话）
-        if let current = conversations.first(where: { $0.id == selectedConversationID && !$0.isDeleted }) {
-            familyConversationID[current.family.rawValue] = current.id
-            if current.family != selectedFamily {
-                selectedConversationID = conversationForFamily(selectedFamily).id
-            }
-        } else {
-            selectedConversationID = conversationForFamily(selectedFamily).id
+        // 切换 AI 不换对话：恢复上次那一段原样打开，哪怕当前选中的 AI
+        // 和上一句不是同一家，也只在列表末尾提示下一句由谁接手。
+        if conversations.first(where: { $0.id == selectedConversationID && !$0.isDeleted }) == nil {
+            selectedConversationID = visibleConversations.first?.id ?? makeFreshConversation().id
         }
         if isLoggedIn {
             // 打开 App 自动同步：失败静默退避重试，不弹「同步失败」打扰主人
@@ -96,27 +87,28 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// 某家 AI 的当前对话：记住的上次对话 → 这家最近的对话 → 复用空对话 → 新建
+    /// 新建一段空对话（只在主人点新对话、或一段对话都没有时调用；
+    /// 切换 AI 绝不走这里，不强行新建/跳转对话）
     @discardableResult
-    private func conversationForFamily(_ family: AIFamily) -> Conversation {
-        if let id = familyConversationID[family.rawValue],
-           let conv = conversations.first(where: { $0.id == id && !$0.isDeleted && $0.family == family }) {
-            return conv
-        }
-        let mine = visibleConversations.filter { $0.family == family }
-        if let withMessages = mine.first(where: { !$0.messages.isEmpty }) {
-            familyConversationID[family.rawValue] = withMessages.id
-            return withMessages
-        }
-        if let empty = mine.first {
-            familyConversationID[family.rawValue] = empty.id
-            return empty
-        }
-        let model = mode == .single ? single.model : (providers[family]?.model ?? "")
-        let fresh = Conversation(model: model, family: family)
+    private func makeFreshConversation() -> Conversation {
+        let fresh = Conversation(model: currentModel, family: selectedFamily)
         conversations.insert(fresh, at: 0)
-        familyConversationID[family.rawValue] = fresh.id
         return fresh
+    }
+
+    /// 当前对话里上一句助手回复是哪家说的（没有助手回复时为 nil）
+    var lastAssistantFamily: AIFamily? {
+        guard let conv = currentConversation,
+              let last = conv.messages.last(where: { $0.role == .assistant }) else { return nil }
+        return last.family ?? conv.family
+    }
+
+    /// 下一句待接手提示：只有当前选中的 AI 与上一句助手不是同一家时才有值。
+    /// 上下一致（没切换、或切回去）为 nil 不提示；空对话为 nil 不提示；
+    /// 生成中为 nil（接手分隔已随新消息出现在列表里，不重复提示）。
+    var pendingHandoverFamily: AIFamily? {
+        guard !isSending, let last = lastAssistantFamily, last != selectedFamily else { return nil }
+        return selectedFamily
     }
 
     // MARK: - 当前配置
@@ -131,7 +123,7 @@ final class ChatStore: ObservableObject {
     var visibleConversations: [Conversation] {
         conversations.filter { !$0.isDeleted }.sorted { $0.updatedAt > $1.updatedAt }
     }
-    /// 历史列表只显示聊过的对话（切换 AI 时建的空对话不刷屏），当前空对话除外
+    /// 历史列表只显示聊过的对话（空对话不刷屏），当前空对话除外
     var historyConversations: [Conversation] {
         visibleConversations.filter { !$0.messages.isEmpty || $0.id == selectedConversationID }
     }
@@ -140,8 +132,11 @@ final class ChatStore: ObservableObject {
             ?? visibleConversations.first
     }
     var artifactCount: Int {
+        // 按分段解析数交付：裸 HTML、续写重启围栏、多份交付都算得准
         visibleConversations.reduce(0) { sum, c in
-            sum + c.messages.reduce(0) { $0 + $1.content.components(separatedBy: "```").count / 2 }
+            sum + c.messages.reduce(0) { $0 + parseRichSegments($1.content).filter {
+                if case .code = $0 { return true }; return false
+            }.count }
         }
     }
     var messageCount: Int { visibleConversations.reduce(0) { $0 + $1.messages.count } }
@@ -149,32 +144,34 @@ final class ChatStore: ObservableObject {
     // MARK: - 对话管理（长按重命名/删除；删除进后台回收站，App 内不显示回收站）
 
     func newConversation() {
-        // 已经在这家的空对话里就不重复建
-        if let current = currentConversation,
-           current.family == selectedFamily, current.messages.isEmpty {
-            familyConversationID[selectedFamily.rawValue] = current.id
+        // 已经在空对话里就不重复建，空对话归属跟当前选中的 AI 走
+        if let current = currentConversation, current.messages.isEmpty {
+            if let i = conversations.firstIndex(where: { $0.id == current.id }) {
+                conversations[i].family = selectedFamily
+                conversations[i].model = currentModel
+            }
+            selectedConversationID = current.id
+            persistLocal()
             return
         }
-        let conv = Conversation(model: currentModel, family: selectedFamily)
-        conversations.insert(conv, at: 0)
+        let conv = makeFreshConversation()
         selectedConversationID = conv.id
-        familyConversationID[selectedFamily.rawValue] = conv.id
-        switchNoticeFamily = nil
-        switchNoticeConversationID = nil
         persistAndPush()
     }
 
     func selectConversation(_ conv: Conversation) {
         selectedConversationID = conv.id
-        selectedFamily = conv.family
-        familyConversationID[conv.family.rawValue] = conv.id
-        switchNoticeFamily = nil
-        switchNoticeConversationID = nil
-        // 模型名立即跟上这段对话当时用的模型，不用刷新
-        if mode == .multi, var p = providers[conv.family], !conv.model.isEmpty {
-            p.model = conv.model; providers[conv.family] = p
-        } else if mode == .single, !conv.model.isEmpty {
-            single.model = conv.model
+        // 打开一段对话，默认由上一句那家继续说，不冒接手提示；
+        // 之后主人切换 AI 仍在同一段对话里接手，不跳走。
+        let lastAssistant = conv.messages.last(where: { $0.role == .assistant })
+        let family = lastAssistant?.family ?? conv.family
+        selectedFamily = family
+        // 模型名立即跟上上一句当时用的模型，不用刷新
+        let model = lastAssistant?.model ?? conv.model
+        if mode == .multi, var p = providers[family], !model.isEmpty {
+            p.model = model; providers[family] = p
+        } else if mode == .single, !model.isEmpty {
+            single.model = model
         }
         persistLocal()
     }
@@ -192,38 +189,27 @@ final class ChatStore: ObservableObject {
         guard let i = conversations.firstIndex(where: { $0.id == conv.id }) else { return }
         conversations[i].deletedAt = nowMs()
         conversations[i].updatedAt = nowMs()
-        if familyConversationID[conv.family.rawValue] == conv.id {
-            familyConversationID.removeValue(forKey: conv.family.rawValue)
-        }
         if selectedConversationID == conv.id {
-            // 留在当前这家 AI 的对话里，不跳去别家
-            selectedConversationID = conversationForFamily(selectedFamily).id
+            // 落到最近的另一段对话（不分哪家），一段都没有才建空对话
+            selectedConversationID = visibleConversations.first?.id ?? makeFreshConversation().id
         }
         persistAndPush()
     }
 
     // MARK: - 家族 / 模型切换
 
-    /// 切换 AI = 直接切换到这家自己的对话（没有就空状态新对话），
-    /// 旧对话和旧消息的头像/名字原样保留；顶部给专门提醒 + 悬浮气泡。
-    func selectFamily(_ family: AIFamily, notice: Bool = true) {
+    /// 切换 AI 只换「下一句由谁说」，不换对话、不新建对话：
+    /// 同一段对话继续聊，旧消息头像冻结不变。上下一致不提示；
+    /// 与上一句不是同一家时，界面在列表末尾提示一次「下一句由谁接手」，
+    /// 切回去提示自动消失。这里不弹悬浮气泡，避免每次切换都打扰。
+    func selectFamily(_ family: AIFamily) {
         guard family != selectedFamily else { return }
-        // 记住离开的这家聊到哪一段，回来接着聊
-        if let current = currentConversation {
-            familyConversationID[current.family.rawValue] = current.id
-        }
         selectedFamily = family
-        let target = conversationForFamily(family)
-        selectedConversationID = target.id
-        // 这家还没选模型但对话里记着模型名：立即显示，不用读取刷新
-        if mode == .multi, var p = providers[family], p.model.isEmpty, !target.model.isEmpty {
-            p.model = target.model
-            providers[family] = p
-        }
-        if notice {
-            switchNoticeFamily = family
-            switchNoticeConversationID = target.id
-            showToast("已切换到\(family.nickname) \(family.originalName)")
+        // 还没开口的空对话归属跟当前 AI 走，空状态/历史头像不串家
+        if let current = currentConversation, current.messages.isEmpty,
+           let i = conversations.firstIndex(where: { $0.id == current.id }) {
+            conversations[i].family = family
+            conversations[i].model = currentModel
         }
         persistLocal()
         ensureModelsLoaded(family: family)
@@ -232,16 +218,13 @@ final class ChatStore: ObservableObject {
     func selectModel(_ model: String) {
         if mode == .single {
             single.model = model
-            // 单 API 选了别家的模型，同样切到那家的对话
+            // 单 API 选了别家的模型：同样只换下一句的身份，同一段对话继续
             if let f = AIFamily.matching(modelID: model), f != selectedFamily {
-                if let current = currentConversation {
-                    familyConversationID[current.family.rawValue] = current.id
-                }
                 selectedFamily = f
-                let target = conversationForFamily(f)
-                selectedConversationID = target.id
-                switchNoticeFamily = f
-                switchNoticeConversationID = target.id
+                if let current = currentConversation, current.messages.isEmpty,
+                   let i = conversations.firstIndex(where: { $0.id == current.id }) {
+                    conversations[i].family = f
+                }
             }
         } else {
             var p = providers[selectedFamily] ?? ProviderConfig()
@@ -368,9 +351,6 @@ final class ChatStore: ObservableObject {
         // 对话归属在创建时定死，发送时不再覆盖（旧版覆盖是头像全换的根源之一）
         conversations[i].updatedAt = nowMs()
         continueMessageID = nil
-        switchNoticeFamily = nil
-        switchNoticeConversationID = nil
-        familyConversationID[conversations[i].family.rawValue] = convID
         persistAndPush()
 
         guard isConfigured else {
@@ -434,7 +414,7 @@ final class ChatStore: ObservableObject {
                 flushPendingDelta()
                 let content = messageContent(convID: convID, msgID: assistantID)
                 let hitLimit = ["length", "max_tokens", "max_output_tokens"].contains(finish)
-                let unclosed = content.components(separatedBy: "```").count % 2 == 0 && content.contains("```")
+                let unclosed = hasUnclosedCodeFence(content)
                 if hitLimit || unclosed {
                     if rounds < 12 { continue }        // 自动续写拼接
                     continueMessageID = assistantID    // 续不动给「继续输出」
@@ -466,7 +446,7 @@ final class ChatStore: ObservableObject {
         let lastUser = msgs.last { $0.role == .user }
         let tail = String(messageContent(convID: convID, msgID: assistantID).suffix(12000))
         var out: [ChatMessage] = [ChatMessage(role: .system,
-            content: "你正在续写一段未写完的回复。从断点处直接继续，不要重复已写内容，不要解释，不要重新开头。")]
+            content: "你正在续写一段未写完的回复。从断点处直接继续，不要重复已写内容，不要解释，不要重新开头。若断点在代码块中间，直接续代码本身，不要重新输出 ``` 围栏开头，全部写完后再闭合围栏。")]
         if let lastUser { out.append(lastUser) }
         out.append(ChatMessage(role: .assistant, content: tail))
         out.append(ChatMessage(role: .user, content: "继续"))
@@ -770,7 +750,7 @@ final class ChatStore: ObservableObject {
     }
 
     private func historyPayload() -> [String: Any] {
-        // 空对话（切换 AI 时建的）不推云端，避免历史被空对话刷屏；删除墓碑照常推
+        // 空对话不推云端，避免历史被空对话刷屏；删除墓碑照常推
         let convs: [[String: Any]] = conversations
             .filter { !$0.messages.isEmpty || $0.isDeleted }
             .map { c in
@@ -879,12 +859,13 @@ final class ChatStore: ObservableObject {
            let activeId = dict["activeId"] as? String,
            let active = conversations.first(where: { $0.id == activeId && !$0.isDeleted }) {
             selectedConversationID = activeId
-            selectedFamily = active.family
-            familyConversationID[active.family.rawValue] = activeId
+            // 由上一句那家继续，不因同步冒出接手提示
+            selectedFamily = active.messages.last(where: { $0.role == .assistant })?.family
+                ?? active.family
         }
-        // 当前对话若被合并删掉/截断，回到当前这家自己的对话
+        // 当前对话若被合并删掉/截断，落到最近一段（不分哪家），没有才建空对话
         if conversations.first(where: { $0.id == selectedConversationID && !$0.isDeleted }) == nil {
-            selectedConversationID = conversationForFamily(selectedFamily).id
+            selectedConversationID = visibleConversations.first?.id ?? makeFreshConversation().id
         }
     }
 
@@ -897,8 +878,7 @@ final class ChatStore: ObservableObject {
         var selectedFamily: AIFamily
         var providers: [String: ProviderConfig]
         var single: ProviderConfig
-        /// 每家 AI 各自的当前对话（旧版状态文件没有这个字段，解码为 nil）
-        var familyConversationID: [String: String]? = nil
+        // 旧版状态文件里的 familyConversationID 字段解码时自动忽略，不再使用
     }
 
     private var storageURL: URL {
@@ -911,8 +891,7 @@ final class ChatStore: ObservableObject {
         for (f, p) in providers { var c = p; c.apiKey = ""; provs[f.rawValue] = c }
         var s = single; s.apiKey = ""
         let state = LocalState(conversations: conversations, selectedConversationID: selectedConversationID,
-                               mode: mode, selectedFamily: selectedFamily, providers: provs, single: s,
-                               familyConversationID: familyConversationID)
+                               mode: mode, selectedFamily: selectedFamily, providers: provs, single: s)
         if let data = try? JSONEncoder().encode(state) {
             try? data.write(to: storageURL, options: .atomic)
         }
@@ -931,7 +910,6 @@ final class ChatStore: ObservableObject {
             mode = state.mode
             selectedFamily = state.selectedFamily
             single = state.single
-            familyConversationID = state.familyConversationID ?? [:]
             for (k, v) in state.providers {
                 if let f = AIFamily(rawValue: k) { providers[f] = v }
             }
