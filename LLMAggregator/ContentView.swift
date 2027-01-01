@@ -43,6 +43,175 @@ struct FamilyAvatar: View {
     }
 }
 
+// MARK: - 液态玻璃弹窗（sheet 背景 + 自定义对话框，替代旧式系统弹窗）
+// 只用静态材质 + 渐变高光，不加无限动画/大半径模糊，避免重蹈掉帧。
+
+/// sheet 液态玻璃背景：超薄材质透出下层 + 家族色渐变 + 顶部镜面高光
+struct LiquidGlassSheetBackground: View {
+    let family: AIFamily
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+            LinearGradient(
+                colors: [family.primary.opacity(0.22),
+                         family.secondary.opacity(0.10),
+                         Color.clear],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            LinearGradient(
+                colors: [Color.white.opacity(0.28), Color.clear],
+                startPoint: .top, endPoint: .center)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+private struct LiquidGlassSheetModifier: ViewModifier {
+    let family: AIFamily
+    func body(content: Content) -> some View {
+        content
+            .presentationCornerRadius(32)
+            .presentationDragIndicator(.visible)
+            .presentationBackground { LiquidGlassSheetBackground(family: family) }
+    }
+}
+
+extension View {
+    /// 所有弹窗 sheet 统一液态玻璃：大圆角 + 抓手 + 玻璃背景
+    func liquidGlassSheet(family: AIFamily) -> some View {
+        modifier(LiquidGlassSheetModifier(family: family))
+    }
+    /// sheet 内的 List/Form：隐藏系统底色，让玻璃背景透出来
+    func liquidGlassScroll() -> some View {
+        self.scrollContentBackground(.hidden)
+            .toolbarBackground(.hidden, for: .navigationBar)
+    }
+    /// sheet 内列表行：半透明玻璃行底，不再是整块不透明系统色
+    func liquidGlassRow() -> some View {
+        listRowBackground(Color.primary.opacity(0.05))
+    }
+}
+
+/// 液态玻璃对话框：替代旧式系统弹窗
+struct LiquidGlassDialog<Content: View, Actions: View>: View {
+    let family: AIFamily
+    let title: String
+    var message: String? = nil
+    var systemImage: String? = nil
+    var iconTint: Color? = nil
+    var showsContent = true
+    var verticalOffset: CGFloat = 0
+    let onDismiss: () -> Void
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.28)
+                .ignoresSafeArea()
+                .onTapGesture { onDismiss() }
+            VStack(spacing: 16) {
+                VStack(spacing: 10) {
+                    if let systemImage {
+                        Image(systemName: systemImage)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(iconTint ?? family.primary)
+                            .frame(width: 52, height: 52)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .overlay {
+                                Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
+                            }
+                    }
+                    Text(title)
+                        .font(.app(.title3, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                    if let message {
+                        Text(message)
+                            .font(.app(.subheadline))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                if showsContent { content() }
+                actions()
+            }
+            .padding(22)
+            .frame(maxWidth: 340)
+            .background {
+                ZStack {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [family.primary.opacity(0.20),
+                                 family.secondary.opacity(0.08),
+                                 Color.clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Color.white.opacity(0.30), Color.clear],
+                        startPoint: .top, endPoint: .center))
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.60),
+                                                Color.white.opacity(0.12)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing),
+                        lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.18), radius: 24, y: 12)
+            .padding(.horizontal, 24)
+            .offset(y: verticalOffset)
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+    }
+}
+
+struct LiquidGlassDialogButton: View {
+    enum Kind { case cancel, primary, destructive }
+    let title: String
+    var kind: Kind = .cancel
+    let family: AIFamily
+    let action: () -> Void
+
+    private var gradient: [Color] {
+        switch kind {
+        case .cancel: return [Color.white.opacity(0.38), Color.white.opacity(0.14)]
+        case .primary: return [family.primary, family.secondary]
+        case .destructive: return [Color.red, Color.red.opacity(0.72)]
+        }
+    }
+    private var textColor: Color {
+        switch kind {
+        case .cancel: return .primary
+        case .primary: return family == .grok ? .black.opacity(0.78) : .white
+        case .destructive: return .white
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.app(.body, weight: .semibold))
+                .foregroundStyle(textColor)
+                .frame(maxWidth: .infinity)
+                .frame(height: 50)
+                .background {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(colors: gradient,
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 // MARK: - 主界面
 
 struct ContentView: View {
@@ -69,9 +238,9 @@ struct ContentView: View {
             .toolbar { toolbarContent }
             .tint(store.selectedFamily.primary)
         }
-        .sheet(isPresented: $showHistory) { HistoryView() }
-        .sheet(isPresented: $showSettings) { SettingsView() }
-        .sheet(isPresented: $showModels) { ModelPickerView() }
+        .sheet(isPresented: $showHistory) { HistoryView().liquidGlassSheet(family: store.selectedFamily) }
+        .sheet(isPresented: $showSettings) { SettingsView().liquidGlassSheet(family: store.selectedFamily) }
+        .sheet(isPresented: $showModels) { ModelPickerView().liquidGlassSheet(family: store.selectedFamily) }
         .onChange(of: store.statusMessage) { _, value in showToast(value) }
         .onChange(of: store.errorMessage) { _, value in showToast(value) }
     }
@@ -267,10 +436,14 @@ struct ContentView: View {
             if !toast.isEmpty {
                 Text(toast)
                     .font(.app(.footnote, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
-                    .background(Color(.darkGray), in: Capsule())
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
+                    }
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -677,6 +850,7 @@ struct HistoryView: View {
     @State private var renaming: Conversation?
     @State private var renameText = ""
     @State private var deleting: Conversation?
+    @FocusState private var renameFocused: Bool
 
     private var filtered: [Conversation] {
         let all = store.visibleConversations
@@ -688,6 +862,7 @@ struct HistoryView: View {
     }
 
     var body: some View {
+        ZStack {
         NavigationStack {
             Group {
                 if filtered.isEmpty {
@@ -704,6 +879,7 @@ struct HistoryView: View {
                     .listStyle(.plain)
                 }
             }
+            .liquidGlassScroll()
             .navigationTitle("历史对话")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "搜索对话")
@@ -721,32 +897,76 @@ struct HistoryView: View {
                     .accessibilityLabel("新对话")
                 }
             }
-            .alert("重命名对话", isPresented: renamingBinding) {
-                TextField("对话名称", text: $renameText)
-                Button("取消", role: .cancel) { renaming = nil }
-                Button("保存") {
-                    if let conv = renaming { store.renameConversation(conv, title: renameText) }
-                    renaming = nil
-                }
-            }
-            .confirmationDialog("删除这条对话？", isPresented: deletingBinding, titleVisibility: .visible) {
-                Button("删除", role: .destructive) {
-                    if let conv = deleting { store.deleteConversation(conv) }
-                    deleting = nil
-                }
-                Button("取消", role: .cancel) { deleting = nil }
-            } message: {
-                Text("删除后会移到网页后台回收站，可在后台恢复。")
-            }
+        }
+        if renaming != nil {
+            LiquidGlassDialog(
+                family: store.selectedFamily,
+                title: "重命名对话",
+                systemImage: "pencil",
+                verticalOffset: -70,
+                onDismiss: { renaming = nil },
+                content: {
+                    TextField("对话名称", text: $renameText)
+                        .font(.app(.body))
+                        .focused($renameFocused)
+                        .submitLabel(.done)
+                        .onSubmit { saveRename() }
+                        .padding(.horizontal, 14)
+                        .frame(height: 50)
+                        .background(Color.white.opacity(0.16),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.40), lineWidth: 0.8)
+                        }
+                },
+                actions: {
+                    HStack(spacing: 12) {
+                        LiquidGlassDialogButton(title: "取消", family: store.selectedFamily) {
+                            renaming = nil
+                        }
+                        LiquidGlassDialogButton(title: "保存", kind: .primary,
+                                                family: store.selectedFamily) {
+                            saveRename()
+                        }
+                    }
+                })
+            .onAppear { renameFocused = true }
+            .zIndex(1)
+        }
+        if deleting != nil {
+            LiquidGlassDialog(
+                family: store.selectedFamily,
+                title: "删除这条对话？",
+                message: "删除后会移到网页后台回收站，可在后台恢复。",
+                systemImage: "trash",
+                iconTint: .red,
+                showsContent: false,
+                onDismiss: { deleting = nil },
+                content: { EmptyView() },
+                actions: {
+                    HStack(spacing: 12) {
+                        LiquidGlassDialogButton(title: "取消", family: store.selectedFamily) {
+                            deleting = nil
+                        }
+                        LiquidGlassDialogButton(title: "删除", kind: .destructive,
+                                                family: store.selectedFamily) {
+                            if let conv = deleting { store.deleteConversation(conv) }
+                            deleting = nil
+                        }
+                    }
+                })
+            .zIndex(1)
+        }
         }
         .tint(store.selectedFamily.primary)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: renaming?.id)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: deleting?.id)
     }
 
-    private var renamingBinding: Binding<Bool> {
-        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
-    }
-    private var deletingBinding: Binding<Bool> {
-        Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })
+    private func saveRename() {
+        if let conv = renaming { store.renameConversation(conv, title: renameText) }
+        renaming = nil
     }
 
     private func row(_ conv: Conversation) -> some View {
@@ -811,6 +1031,7 @@ struct HistoryView: View {
                 Label("删除", systemImage: "trash")
             }
         }
+        .liquidGlassRow()
     }
 
     private func metaLine(_ conv: Conversation) -> String {
@@ -874,10 +1095,12 @@ struct ModelPickerView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .liquidGlassRow()
                     }
                     .listStyle(.plain)
                 }
             }
+            .liquidGlassScroll()
             .navigationTitle("\(store.selectedFamily.nickname)的模型")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "搜索模型")
@@ -900,7 +1123,6 @@ struct ModelPickerView: View {
         }
         .tint(store.selectedFamily.primary)
         .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
     }
 
     private func detect() {
@@ -934,6 +1156,7 @@ struct SettingsView: View {
                         } label: {
                             providerRow(family: nil, config: store.single)
                         }
+                        .liquidGlassRow()
                     }
                 } else {
                     Section {
@@ -944,6 +1167,7 @@ struct SettingsView: View {
                                 providerRow(family: family,
                                             config: store.providers[family] ?? ProviderConfig())
                             }
+                            .liquidGlassRow()
                         }
                     } header: {
                         Text("八家 AI")
@@ -953,10 +1177,11 @@ struct SettingsView: View {
                 }
                 Section("关于") {
                     LabeledContent("版本", value: "1.0")
-                    LabeledContent("高刷新率", value: "已开启")
+                        .liquidGlassRow()
                 }
             }
             .listStyle(.insetGrouped)
+            .liquidGlassScroll()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -973,12 +1198,14 @@ struct SettingsView: View {
         Section("账号云同步") {
             if store.isLoggedIn {
                 LabeledContent("账号", value: store.username)
-                LabeledContent("登录状态", value: "永久在线")
+                    .liquidGlassRow()
                 if !store.syncStatus.isEmpty {
                     LabeledContent("同步", value: store.syncStatus)
+                        .liquidGlassRow()
                 }
                 LabeledContent("我的数据",
                                value: "\(store.visibleConversations.count) 段对话 · \(store.messageCount) 条消息 · \(store.artifactCount) 个产物")
+                    .liquidGlassRow()
                 Button {
                     Task { await store.syncNow() }
                 } label: {
@@ -989,13 +1216,16 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(store.isSyncing)
+                .liquidGlassRow()
                 Button("退出登录", role: .destructive) { store.logout() }
+                    .liquidGlassRow()
             } else {
                 NavigationLink {
                     AccountView()
                 } label: {
                     Label("登录 / 注册", systemImage: "person.crop.circle")
                 }
+                .liquidGlassRow()
             }
         }
     }
@@ -1007,6 +1237,7 @@ struct SettingsView: View {
                 Text("多 API").tag(APIMode.multi)
             }
             .pickerStyle(.segmented)
+            .liquidGlassRow()
         } header: {
             Text("模式")
         } footer: {
@@ -1086,15 +1317,18 @@ struct ProviderEditView: View {
     }
 
     var body: some View {
+        ZStack {
         Form {
             Section("接口") {
                 TextField("接口地址，如 https://…/v1", text: $baseUrl)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .liquidGlassRow()
                 SecureField(savedConfig.apiKey.isEmpty ? "API 密钥" : "已保存，留空不改", text: $apiKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .liquidGlassRow()
             }
             Section {
                 Button {
@@ -1107,10 +1341,12 @@ struct ProviderEditView: View {
                     }
                 }
                 .disabled(busy || baseUrl.isEmpty)
+                .liquidGlassRow()
                 if !status.isEmpty {
                     Label(status, systemImage: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                         .font(.app(.subheadline))
+                        .liquidGlassRow()
                 }
                 if !models.isEmpty {
                     NavigationLink {
@@ -1119,11 +1355,14 @@ struct ProviderEditView: View {
                         LabeledContent("默认模型",
                                        value: model.isEmpty ? "未选" : dispModel(model))
                     }
+                    .liquidGlassRow()
                 } else if !model.isEmpty {
                     LabeledContent("默认模型", value: dispModel(model))
+                        .liquidGlassRow()
                 }
                 if !ratioText.isEmpty {
                     LabeledContent("自动读取倍率", value: ratioText)
+                        .liquidGlassRow()
                 }
             } header: {
                 Text("模型")
@@ -1141,20 +1380,33 @@ struct ProviderEditView: View {
                     }
                 }
                 .disabled(busy || baseUrl.isEmpty)
+                .liquidGlassRow()
             }
         }
+        .liquidGlassScroll()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: loadOnce)
-        .alert("保存失败", isPresented: saveErrorBinding) {
-            Button("好", role: .cancel) { saveError = "" }
-        } message: {
-            Text(saveError)
+        if !saveError.isEmpty {
+            LiquidGlassDialog(
+                family: family ?? store.selectedFamily,
+                title: "保存失败",
+                message: saveError,
+                systemImage: "exclamationmark.triangle.fill",
+                iconTint: .red,
+                showsContent: false,
+                onDismiss: { saveError = "" },
+                content: { EmptyView() },
+                actions: {
+                    LiquidGlassDialogButton(title: "好", kind: .primary,
+                                            family: family ?? store.selectedFamily) {
+                        saveError = ""
+                    }
+                })
+            .zIndex(1)
         }
-    }
-
-    private var saveErrorBinding: Binding<Bool> {
-        Binding(get: { !saveError.isEmpty }, set: { if !$0 { saveError = "" } })
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: saveError.isEmpty)
     }
 
     private func loadOnce() {
@@ -1251,8 +1503,10 @@ struct ModelChoiceList: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .liquidGlassRow()
         }
         .listStyle(.plain)
+        .liquidGlassScroll()
         .navigationTitle("选择默认模型")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "搜索模型")
@@ -1283,6 +1537,7 @@ struct AccountView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .liquidGlassRow()
             }
             Section {
                 fieldRow(ok: usernameOK) {
@@ -1291,16 +1546,19 @@ struct AccountView: View {
                         .autocorrectionDisabled()
                         .textContentType(.username)
                 }
+                .liquidGlassRow()
                 fieldRow(ok: passwordOK) {
                     SecureField("密码（最少6位）", text: $password)
                         .textContentType(isRegister ? .newPassword : .password)
                 }
+                .liquidGlassRow()
             }
             if !error.isEmpty {
                 Section {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red)
                         .font(.app(.subheadline))
+                        .liquidGlassRow()
                 }
             }
             Section {
@@ -1319,8 +1577,10 @@ struct AccountView: View {
                     }
                 }
                 .disabled(!canSubmit)
+                .liquidGlassRow()
             }
         }
+        .liquidGlassScroll()
         .navigationTitle("账号云同步")
         .navigationBarTitleDisplayMode(.inline)
     }
