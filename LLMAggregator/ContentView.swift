@@ -223,6 +223,7 @@ struct ContentView: View {
     @State private var toast = ""
     @State private var toastTask: Task<Void, Never>?
     @FocusState private var composerFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -241,8 +242,12 @@ struct ContentView: View {
         .sheet(isPresented: $showHistory) { HistoryView().liquidGlassSheet(family: store.selectedFamily) }
         .sheet(isPresented: $showSettings) { SettingsView().liquidGlassSheet(family: store.selectedFamily) }
         .sheet(isPresented: $showModels) { ModelPickerView().liquidGlassSheet(family: store.selectedFamily) }
-        .onChange(of: store.statusMessage) { _, value in showToast(value) }
-        .onChange(of: store.errorMessage) { _, value in showToast(value) }
+        .onChange(of: store.toastEvent) { _, event in
+            if let event { showToast(event.text) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { store.syncOnForeground() }
+        }
     }
 
     // MARK: 工具栏（系统导航栏，不自绘胶囊）
@@ -334,7 +339,7 @@ struct ContentView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button {
-                store.selectFamily(family)
+                store.selectFamily(family, notice: false)
                 showSettings = true
             } label: {
                 Label("设置\(family.nickname)的 API", systemImage: "key")
@@ -354,18 +359,33 @@ struct ContentView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if messages.isEmpty {
-                    emptyState
+                    VStack(spacing: 0) {
+                        if let notice = store.switchNoticeFamily,
+                           store.switchNoticeConversationID == store.currentConversation?.id {
+                            switchDivider(notice)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 16)
+                        }
+                        emptyState
+                    }
                 } else {
                     LazyVStack(alignment: .leading, spacing: 20) {
+                        if let notice = store.switchNoticeFamily,
+                           store.switchNoticeConversationID == store.currentConversation?.id {
+                            switchDivider(notice)
+                        }
                         ForEach(messages) { message in
-                            MessageRow(message: message, family: store.selectedFamily)
+                            MessageRow(message: message,
+                                       conversationFamily: store.currentConversation?.family
+                                           ?? store.selectedFamily)
                                 .equatable()
                                 .id(message.id)
                         }
                         if store.isSending, messages.last?.content.isEmpty == true {
                             typingRow.id("typing")
                         }
-                        if store.continueMessageID != nil, !store.isSending {
+                        if let continueID = store.continueMessageID, !store.isSending,
+                           messages.contains(where: { $0.id == continueID }) {
                             Button {
                                 store.continueOutput()
                             } label: {
@@ -388,6 +408,29 @@ struct ContentView: View {
             }
             .onAppear { scrollToBottom(proxy, animated: false) }
         }
+    }
+
+    /// 切换 AI 的专门分隔提示：已切到大小姐 Claude 这样的明确提醒
+    private func switchDivider(_ family: AIFamily) -> some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(Color(.separator)).frame(height: 0.5)
+            HStack(spacing: 6) {
+                FamilyAvatar(family: family, size: 20)
+                Text("已切换到\(family.nickname) \(family.originalName)")
+                    .font(.app(.footnote, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(family.primary.opacity(0.45), lineWidth: 0.8)
+            }
+            Rectangle().fill(Color(.separator)).frame(height: 0.5)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityLabel("已切换到\(family.nickname) \(family.originalName)")
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -513,14 +556,17 @@ struct ContentView: View {
     }
 }
 
-// MARK: - 消息行（助手左对齐正文、主人右对齐气泡，原生聊天排版）
+// MARK: - 消息行（每条消息按它当时 AI 的身份显示；收发都有完整气泡边框）
 
 struct MessageRow: View, Equatable {
     static func == (a: MessageRow, b: MessageRow) -> Bool {
-        a.message == b.message && a.family == b.family
+        a.message == b.message && a.conversationFamily == b.conversationFamily
     }
     let message: ChatMessage
-    let family: AIFamily
+    /// 旧消息没存身份时回退到所属对话的 family——不随当前选中的 AI 变化
+    let conversationFamily: AIFamily
+
+    private var family: AIFamily { message.family ?? conversationFamily }
 
     var body: some View {
         if message.role == .user {
@@ -530,69 +576,95 @@ struct MessageRow: View, Equatable {
                     .font(.app(.body))
                     .foregroundStyle(.white)
                     .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(family.primary,
-                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .background {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [family.primary, family.primary.opacity(0.82)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
+                    }
+                    .shadow(color: family.primary.opacity(0.25), radius: 6, y: 2)
             }
         } else {
             HStack(alignment: .top, spacing: 10) {
                 FamilyAvatar(family: family, size: 30)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(family.nickname)
-                        .font(.app(.footnote, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    if message.content.isEmpty {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        RichContentView(text: message.content, family: family)
+                    HStack(spacing: 6) {
+                        Text(family.nickname)
+                            .font(.app(.footnote, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        if let model = message.model, !model.isEmpty {
+                            Text(dispModel(model))
+                                .font(.app(.caption))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                     }
+                    Group {
+                        if message.content.isEmpty {
+                            ProgressView().controlSize(.small)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                        } else {
+                            RichContentView(text: message.content, family: family)
+                        }
+                    }
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background { assistantBubble }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.55),
+                                             family.primary.opacity(0.35),
+                                             Color(.separator)],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing),
+                                lineWidth: 0.9)
+                    }
+                    .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
                 }
                 Spacer(minLength: 0)
             }
         }
     }
+
+    /// 助手气泡：液态玻璃磨砂底（静态渐变，不用大面积材质免掉帧），完整四角
+    private var assistantBubble: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color(.secondarySystemBackground))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [family.primary.opacity(0.16),
+                             family.secondary.opacity(0.07),
+                             Color.clear],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [Color.white.opacity(0.20), Color.clear],
+                    startPoint: .top, endPoint: .center))
+        }
+    }
 }
 
-// MARK: - 富内容：正文 / 代码块 / 媒体（系统排版，不套气泡）
+// MARK: - 富内容：正文 / 代码块 / 媒体（分段解析在 Models.parseRichSegments，
+// 未闭合围栏、续写重启围栏、裸 HTML 都修复成代码交付，旧历史也能看）
 
 struct RichContentView: View {
     let text: String
     let family: AIFamily
 
-    enum Segment: Identifiable {
-        case text(String)
-        case code(lang: String, code: String)
-        var id: String {
-            switch self {
-            case .text(let s): return "t" + String(s.hashValue)
-            case .code(let l, let c): return "c" + l + String(c.hashValue)
-            }
-        }
-    }
-
-    var segments: [Segment] {
-        var out: [Segment] = []
-        let parts = text.components(separatedBy: "```")
-        for (i, part) in parts.enumerated() {
-            if i % 2 == 1 {
-                var lines = part.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                var lang = ""
-                if let first = lines.first, !first.contains(" "), first.count < 24 {
-                    lang = String(first).trimmingCharacters(in: .whitespaces)
-                    lines = Array(lines.dropFirst())
-                }
-                out.append(.code(lang: lang, code: lines.joined(separator: "\n")))
-            } else if !part.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                out.append(.text(part.trimmingCharacters(in: .whitespacesAndNewlines)))
-            }
-        }
-        return out.isEmpty ? [.text(text)] : out
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ForEach(segments) { segment in
+            // 用序号作 id：内容 hash 作 id 会在流式/合并时让代码卡反复重建甚至空白
+            ForEach(Array(parseRichSegments(text).enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .text(let s): TextWithMedia(text: s)
                 case .code(let lang, let code): CodeBlockView(lang: lang, code: code, family: family)
@@ -699,6 +771,20 @@ struct CodeBlockView: View {
     private var lineCount: Int { code.split(separator: "\n", omittingEmptySubsequences: false).count }
     private var title: String { deliveryTitle(lang: lang, code: code) }
 
+    private func headerButton(_ systemImage: String, label: String,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(family.primary)
+                .frame(width: 34, height: 34)
+                .background(Color.primary.opacity(0.06), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -714,29 +800,18 @@ struct CodeBlockView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Menu {
-                    Button { showFullCode = true } label: {
-                        Label("全屏查看代码", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    if isHTML {
-                        Button { showPreview = true } label: {
-                            Label("全屏查看可视化界面", systemImage: "play")
-                        }
-                    }
-                    Button {
-                        UIPasteboard.general.string = code
-                        copied = true
-                    } label: {
-                        Label(copied ? "已复制" : "复制代码", systemImage: copied ? "checkmark" : "doc.on.doc")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
+                // 操作按钮常显在代码顶栏，不藏进菜单：代码区万一没渲染出来也能点开看
+                if isHTML {
+                    headerButton("play.fill", label: "全屏查看可视化界面") { showPreview = true }
                 }
-                .accessibilityLabel("代码操作")
+                headerButton("arrow.up.left.and.arrow.down.right", label: "全屏查看代码") {
+                    showFullCode = true
+                }
+                headerButton(copied ? "checkmark" : "doc.on.doc",
+                             label: copied ? "已复制" : "复制代码") {
+                    UIPasteboard.general.string = code
+                    copied = true
+                }
             }
             .padding(.leading, 12)
             .padding(.trailing, 4)
@@ -744,14 +819,23 @@ struct CodeBlockView: View {
 
             Divider()
 
-            ScrollView([.vertical, .horizontal]) {
-                Text(code)
-                    .font(.system(.footnote, design: .monospaced))
-                    .textSelection(.enabled)
+            if code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("代码还没生成完，点「继续输出」接着写")
+                    .font(.app(.footnote))
+                    .foregroundStyle(.secondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView([.vertical, .horizontal]) {
+                    Text(code)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(12)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 240)
             }
-            .frame(height: 240)
         }
         .background(Color(.secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -853,7 +937,7 @@ struct HistoryView: View {
     @FocusState private var renameFocused: Bool
 
     private var filtered: [Conversation] {
-        let all = store.visibleConversations
+        let all = store.historyConversations
         guard !search.isEmpty else { return all }
         return all.filter {
             $0.title.localizedCaseInsensitiveContains(search)
@@ -1051,25 +1135,38 @@ struct ModelPickerView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var detecting = false
+    @State private var detectError = ""
 
     private var models: [String] {
-        let all = store.currentModels
+        var all = store.currentModels
+        // 当前选中的模型哪怕不在已读列表里也立即显示，不用先刷新才看得到
+        if !store.currentModel.isEmpty, !all.contains(store.currentModel) {
+            all.insert(store.currentModel, at: 0)
+        }
         guard !search.isEmpty else { return all }
         return all.filter { $0.localizedCaseInsensitiveContains(search) }
     }
 
     var body: some View {
         NavigationStack {
-            Group {
+            VStack(spacing: 0) {
+                if !detectError.isEmpty, !models.isEmpty {
+                    Text(detectError)
+                        .font(.app(.footnote))
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 if models.isEmpty {
                     ContentUnavailableView {
                         Label("暂无模型", systemImage: "cpu")
                     } description: {
-                        Text(store.isConfigured
-                             ? "点右上角刷新，重新读取模型列表"
+                        Text(store.currentConfig.isConfigured
+                             ? (detecting ? "正在读取模型列表…" : "点右上角刷新，重新读取模型列表")
                              : "先在设置里填好接口地址和密钥")
                     } actions: {
-                        if store.isConfigured {
+                        if store.currentConfig.isConfigured, !detecting {
                             Button("读取模型") { detect() }
                                 .buttonStyle(.borderedProminent)
                         }
@@ -1123,15 +1220,27 @@ struct ModelPickerView: View {
         }
         .tint(store.selectedFamily.primary)
         .presentationDetents([.medium, .large])
+        .onAppear {
+            // 列表没读过就自动读一次，不用主人手动刷新；已选模型不被覆盖
+            if store.currentConfig.isConfigured, store.currentModels.isEmpty {
+                detect()
+            }
+        }
     }
 
     private func detect() {
+        guard !detecting else { return }
         detecting = true
+        detectError = ""
         Task { @MainActor in
             let family: AIFamily? = store.mode == .multi ? store.selectedFamily : nil
-            if let cfg = await store.detectModels(family: family, config: store.currentConfig) {
-                if let family { store.saveProvider(family, config: cfg) }
-                else { store.saveSingle(cfg) }
+            if let cfg = await store.detectModels(family: family,
+                                                  config: store.currentConfig, silent: true) {
+                // 只合并列表，保留此刻的选择（读取期间刚选的模型不被旧快照覆盖）
+                store.applyDetectedModels(family: family, detected: cfg)
+            } else {
+                detectError = store.lastDetectError.isEmpty
+                    ? "读取失败，点右上角重试" : store.lastDetectError
             }
             detecting = false
         }
@@ -1220,6 +1329,12 @@ struct SettingsView: View {
                 Button("退出登录", role: .destructive) { store.logout() }
                     .liquidGlassRow()
             } else {
+                if !store.syncStatus.isEmpty {
+                    Label(store.syncStatus, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .font(.app(.subheadline))
+                        .liquidGlassRow()
+                }
                 NavigationLink {
                     AccountView()
                 } label: {
@@ -1432,10 +1547,14 @@ struct ProviderEditView: View {
     private func detect() {
         busy = true
         status = ""
+        let modelAtStart = model
         Task { @MainActor in
             if let cfg = await store.detectModels(family: family, config: draftConfig()) {
                 models = cfg.models
-                if model.isEmpty || !cfg.models.contains(model) { model = cfg.model }
+                // 读取期间刚改的选择不被覆盖；没改过且当前选择不在列表里才用读到的默认
+                if model == modelAtStart, model.isEmpty || !cfg.models.contains(model) {
+                    model = cfg.model
+                }
                 status = "对接成功 ✓ 读到\(cfg.models.count)个模型"
             } else {
                 saveError = store.errorMessage.isEmpty ? "接口校验不通过" : store.errorMessage

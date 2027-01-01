@@ -214,7 +214,9 @@ struct CloudClient {
         guard let url = URL(string: Self.base + path) else { throw APIError.invalidBaseURL }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 60
+        req.timeoutInterval = 30
+        req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -242,7 +244,9 @@ struct CloudClient {
 
     func getData(token: String, kind: String) async throws -> Any? {
         let obj = try await call(path: "/api/me/\(kind)", method: "GET", token: token)
-        return obj["data"]
+        // 云端还没存过数据时 data 是 null：当作「无数据」而不是一份坏数据
+        guard let data = obj["data"], !(data is NSNull) else { return nil }
+        return data
     }
 
     func putData(token: String, kind: String, data: Any) async throws {

@@ -121,6 +121,11 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var content: String
     var createdAt: Double = Date().timeIntervalSince1970 * 1000
     var partial: Bool = false
+    /// 这条消息当时是哪家 AI 说的（外号身份随消息走，切换 AI 不改旧消息头像/名字）。
+    /// 旧数据没有这个字段时为 nil，渲染时回退到所属对话的 family，同样不随当前选择变化。
+    var family: AIFamily? = nil
+    /// 这条消息当时用的模型名（只作显示，旧数据为 nil）
+    var model: String? = nil
 }
 
 struct Conversation: Identifiable, Codable, Equatable {
@@ -182,3 +187,114 @@ func deliveryTitle(lang: String, code: String) -> String {
     return name + " · 交付"
 }
 
+
+// MARK: - 富内容分段解析（正文 / 代码交付）
+// 旧版简单按 "```" 切分，遇到这些真实情况第一份交付就会看不到或变成裸文字：
+//  - 续写拼接时模型重启一遍 ```html 围栏，拼接后后半段被切成正文段；
+//  - 围栏未闭合（撞上限/断线）、四反引号围栏、``` html 带空格、~~~ 围栏；
+//  - 模型直接交付裸 HTML 文档、根本没写围栏。
+// 这里按行走状态机统一修复，旧历史消息重新渲染时也能看到代码。
+
+enum RichSegment: Equatable {
+    case text(String)
+    case code(lang: String, code: String)
+}
+
+/// 识别一行是不是围栏：返回 (围栏字符, 个数, 后面的信息串)；不是围栏返回 nil。
+/// 允许最多 3 个前导空格；信息串里不能再含围栏字符本身（行内代码不是围栏）。
+private func fenceInfo(_ line: String) -> (marker: Character, count: Int, info: String)? {
+    var s = Substring(line)
+    var spaces = 0
+    while s.first == " ", spaces < 4 { s = s.dropFirst(); spaces += 1 }
+    guard spaces <= 3, let marker = s.first, marker == "`" || marker == "~" else { return nil }
+    var count = 0
+    while s.first == marker { s = s.dropFirst(); count += 1 }
+    guard count >= 3 else { return nil }
+    let info = String(s).trimmingCharacters(in: .whitespaces)
+    if info.contains(marker) { return nil }
+    return (marker, count, info)
+}
+
+/// 从围栏信息串里取语言名：```html / ``` html / ```html title=x 都取 html
+private func fenceLang(_ info: String) -> String {
+    let first = info.split(whereSeparator: { $0 == " " || $0 == "\t" }).first.map(String.init) ?? ""
+    return first.trimmingCharacters(in: CharacterSet(charactersIn: "{}.,"))
+}
+
+func parseRichSegments(_ text: String) -> [RichSegment] {
+    let lines = text.components(separatedBy: "\n")
+    var segments: [RichSegment] = []
+    var textLines: [String] = []
+    var codeLines: [String]? = nil
+    var codeLang = ""
+    var codeMarker: Character = "`"
+    var implicitHTML = false
+
+    func flushText() {
+        let joined = textLines.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !joined.isEmpty { segments.append(.text(joined)) }
+        textLines = []
+    }
+    func flushCode() {
+        guard let lines = codeLines else { return }
+        // 去掉首尾空行，但代码本体哪怕只有一行也保留；全空也保留成代码段，
+        // 界面会显示占位而不是整段消失。
+        var body = lines
+        while body.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeFirst() }
+        while body.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeLast() }
+        segments.append(.code(lang: codeLang, code: body.joined(separator: "\n")))
+        codeLines = nil
+        codeLang = ""
+        implicitHTML = false
+    }
+
+    for line in lines {
+        if codeLines != nil {
+            if let fence = fenceInfo(line), fence.marker == codeMarker {
+                if fence.info.isEmpty {
+                    if implicitHTML {
+                        // 裸 HTML 里出现的空围栏行当代码内容保留，不提前结束
+                        codeLines?.append(line)
+                    } else {
+                        flushCode()          // 正常闭合
+                    }
+                    continue
+                }
+                // 代码段里又出现带语言的围栏：多半是续写拼接时模型重启了围栏，
+                // 丢掉这行、继续当同一份代码，别把后半段切成正文。
+                if codeLang.isEmpty { codeLang = fenceLang(fence.info) }
+                continue
+            }
+            codeLines?.append(line)
+            if implicitHTML, line.lowercased().contains("</html>") {
+                flushCode()
+            }
+            continue
+        }
+        // 不在代码段里
+        if let fence = fenceInfo(line) {
+            flushText()
+            codeLines = []
+            codeMarker = fence.marker
+            codeLang = fenceLang(fence.info)
+            implicitHTML = false
+            continue
+        }
+        let trimmed = line.trimmingCharacters(in: .whitespaces).lowercased()
+        if trimmed.hasPrefix("<!doctype html") || trimmed.hasPrefix("<html") {
+            // 裸 HTML 文档交付（没写围栏）也当代码交付卡显示
+            flushText()
+            codeLines = [line]
+            codeLang = "html"
+            codeMarker = "`"
+            implicitHTML = true
+            if trimmed.contains("</html>") { flushCode() }
+            continue
+        }
+        textLines.append(line)
+    }
+    flushCode()   // 未闭合围栏：剩下的也照样是代码段，不消失
+    flushText()
+    return segments.isEmpty ? [.text(text)] : segments
+}
