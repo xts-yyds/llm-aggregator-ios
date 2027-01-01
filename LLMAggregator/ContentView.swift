@@ -38,8 +38,11 @@ struct FamilyAvatar: View {
             .resizable()
             .scaledToFill()
             .frame(width: size, height: size)
-            .background(family.primary.opacity(0.16))
+            .background(family.tint.opacity(0.16))
             .clipShape(Circle())
+            .overlay {
+                Circle().strokeBorder(family.readableTint.opacity(0.35), lineWidth: 1)
+            }
             .accessibilityHidden(true)
     }
 }
@@ -142,7 +145,7 @@ struct LiquidGlassDialog<Content: View, Actions: View>: View {
                     if let systemImage {
                         Image(systemName: systemImage)
                             .font(.title3.weight(.semibold))
-                            .foregroundStyle(iconTint ?? family.primary)
+                            .foregroundStyle(iconTint ?? family.readableTint)
                             .frame(width: 52, height: 52)
                             .background(.ultraThinMaterial, in: Circle())
                             .overlay {
@@ -214,7 +217,7 @@ struct LiquidGlassDialogButton: View {
     private var textColor: Color {
         switch kind {
         case .cancel: return .primary
-        case .primary: return family == .grok ? .black.opacity(0.78) : .white
+        case .primary: return family.onTint
         case .destructive: return .white
         }
     }
@@ -265,7 +268,7 @@ struct ContentView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { composer }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
-            .tint(store.selectedFamily.primary)
+            .tint(store.selectedFamily.readableTint)
         }
         .sheet(isPresented: $showHistory) { HistoryView().liquidGlassSheet(family: store.selectedFamily) }
         .sheet(isPresented: $showSettings) { SettingsView().liquidGlassSheet(family: store.selectedFamily) }
@@ -348,7 +351,7 @@ struct ContentView: View {
                     FamilyAvatar(family: family, size: 40)
                         .overlay {
                             Circle().strokeBorder(
-                                selected ? family.primary : Color.clear, lineWidth: 2)
+                                selected ? family.readableTint : Color.clear, lineWidth: 2)
                         }
                     if configured {
                         Circle().fill(.green)
@@ -358,7 +361,7 @@ struct ContentView: View {
                 }
                 Text(family.nickname)
                     .font(.app(.caption, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? .primary : .secondary)
+                    .foregroundStyle(selected ? family.readableTint : .secondary)
                     .lineLimit(1)
             }
             .frame(minWidth: 56, minHeight: 44)
@@ -488,7 +491,7 @@ struct ContentView: View {
             .padding(.vertical, 5)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay {
-                Capsule().strokeBorder(family.primary.opacity(0.45), lineWidth: 0.8)
+                Capsule().strokeBorder(family.readableTint.opacity(0.55), lineWidth: 0.8)
             }
             .layoutPriority(2)
             Rectangle().fill(Color(.separator))
@@ -577,14 +580,14 @@ struct ContentView: View {
                     } label: {
                         Image(systemName: "stop.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(store.selectedFamily.primary)
+                            .foregroundStyle(store.selectedFamily.readableTint)
                     }
                     .accessibilityLabel("停止生成")
                 } else {
                     Button(action: sendDraft) {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 32))
-                            .foregroundStyle(canSend ? store.selectedFamily.primary : Color(.systemGray3))
+                            .foregroundStyle(canSend ? store.selectedFamily.readableTint : Color(.systemGray3))
                     }
                     .disabled(!canSend)
                     .accessibilityLabel("发送")
@@ -634,7 +637,8 @@ struct MessageRow: View, Equatable {
     /// 固定身份：只认这条消息自己的 family，缺了只按它自己的 model 推断；
     /// 都没有为 nil（通用 AI 显示）。切换当前 AI/模型、刷新、重开对话都不变。
     private var family: AIFamily? { message.resolvedFamily }
-    private var primary: Color { family?.primary ?? Color.accentColor }
+    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var readable: Color { family?.readableTint ?? Color(.systemGray) }
     private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
 
     var body: some View {
@@ -643,7 +647,7 @@ struct MessageRow: View, Equatable {
                 Spacer(minLength: 48)
                 Text(message.content)
                     .font(.app(.body))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(UserBubble.textColor)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
@@ -651,14 +655,14 @@ struct MessageRow: View, Equatable {
                     .background {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .fill(LinearGradient(
-                                colors: [primary, primary.opacity(0.82)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                                colors: UserBubble.rainbow,
+                                startPoint: .leading, endPoint: .trailing))
                     }
                     .overlay {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
                     }
-                    .shadow(color: primary.opacity(0.25), radius: 6, y: 2)
+                    .shadow(color: Color.purple.opacity(0.25), radius: 6, y: 2)
             }
         } else {
             HStack(alignment: .top, spacing: 10) {
@@ -667,7 +671,7 @@ struct MessageRow: View, Equatable {
                     HStack(spacing: 6) {
                         Text(family?.nickname ?? "AI")
                             .font(.app(.footnote, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(readable)
                         if let model = message.model, !model.isEmpty {
                             Text(dispModel(model))
                                 .font(.app(.caption))
@@ -692,7 +696,7 @@ struct MessageRow: View, Equatable {
                             .strokeBorder(
                                 LinearGradient(
                                     colors: [Color.white.opacity(0.55),
-                                             primary.opacity(0.35),
+                                             readable.opacity(0.45),
                                              Color(.separator)],
                                     startPoint: .topLeading, endPoint: .bottomTrailing),
                                 lineWidth: 0.9)
@@ -701,6 +705,8 @@ struct MessageRow: View, Equatable {
                 }
                 Spacer(minLength: 0)
             }
+            // 气泡内链接/代码图标跟随这条消息那家的强调色，不跟当前选中走
+            .tint(readable)
         }
     }
 
@@ -829,7 +835,7 @@ struct CodeBlockView: View {
     let lang: String
     let code: String
     let family: AIFamily?
-    private var primary: Color { family?.primary ?? Color.accentColor }
+    private var primary: Color { family?.readableTint ?? Color(.systemGray) }
     @State private var showFullCode = false
     @State private var showPreview = false
     @State private var copied = false
@@ -1136,7 +1142,7 @@ struct HistoryView: View {
             .zIndex(1)
         }
         }
-        .tint(store.selectedFamily.primary)
+        .tint(store.selectedFamily.readableTint)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: renaming?.id)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: deleting?.id)
     }
@@ -1312,7 +1318,7 @@ struct ModelPickerView: View {
                 }
             }
         }
-        .tint(store.selectedFamily.primary)
+        .tint(store.selectedFamily.readableTint)
         .presentationDetents([.medium, .large])
         .onAppear {
             // 列表没读过就自动读一次，不用主人手动刷新；已选模型不被覆盖
@@ -1393,7 +1399,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .tint(store.selectedFamily.primary)
+        .tint(store.selectedFamily.readableTint)
     }
 
     @ViewBuilder

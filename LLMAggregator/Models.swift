@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 八家 AI（外号为定版称呼，顺序与网页手机版一致）
 
@@ -49,30 +50,106 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         }
     }
 
-    var primary: Color {
+    // MARK: 强调色（tint）：从各自头像自动采取，嘎啦嘛固定黑色
+    //
+    // 来源：scripts/sample_avatar_tints.py 对本地头像素材
+    // （Assets.xcassets/<family>.imageset/<family>.png）采样：
+    // 只取不透明像素，排除低饱和（白发/白裙/灰阴影，S<0.25）与近黑描边
+    // （V<0.15），RGB 4bit 分桶、权重 sum(S·V²)，胜出桶加权平均为原始色；
+    // 再保留色相、把 S 夹到 [0.42, 0.85]、V 夹到 [0.52, 0.85] 归一化为
+    // 强调色，避免淡色看不见、深色和黑底糊在一起。换头像后重跑脚本即可。
+    //
+    //   大小姐 Claude    原始 #E67B4C -> tint #D97447（橙发）
+    //   大肥鱼 DeepSeek  原始 #596799 -> tint #596799（蓝发）
+    //   龙娘 GPT         原始 #A39AD2 -> tint #877AD2（银白发带出的薰衣草紫）
+    //   哈基米 Gemini    原始 #8483DC -> tint #7F7ED9（紫发）
+    //   嘎啦嘛 GLM       原始 #3A4469 -> tint #111111（主人指定固定黑色，不用采样色）
+    //   小G Grok         原始 #FDD7AA -> tint #D9AF7E（金发）
+    //   月之暗面娘 Kimi  原始 #353579 -> tint #3A3A85（深蓝裙）
+    //   千问大小姐 Qwen  原始 #9AA4E9 -> tint #7E89D9（蓝紫发）
+    //
+    // secondary 为同色相深一档（S+0.08、V×0.80，脚本同出），只作渐变；
+    // 嘎啦嘛 secondary 为深灰 #3A3A3C（黑→深灰渐变，白字可读）。
+
+    /// 强调色 RGB 分量（脚本采样写入，勿手改臆测；改色先重跑采样脚本）
+    var tintRGB: (red: Double, green: Double, blue: Double) {
         switch self {
-        case .claude: return Color(red: 1.00, green: 0.62, blue: 0.36)
-        case .deepseek: return Color(red: 0.30, green: 0.70, blue: 1.00)
-        case .gpt: return Color(red: 0.25, green: 0.84, blue: 0.56)
-        case .gemini: return Color(red: 0.60, green: 0.42, blue: 1.00)
-        case .glm: return Color(red: 1.00, green: 0.49, blue: 0.61)
-        case .grok: return Color(red: 1.00, green: 0.79, blue: 0.30)
-        case .kimi: return Color(red: 0.49, green: 0.60, blue: 1.00)
-        case .qwen: return Color(red: 1.00, green: 0.48, blue: 0.30)
+        case .claude: return (red: Double(0xD9) / 255, green: Double(0x74) / 255, blue: Double(0x47) / 255)  // 大小姐 Claude #D97447
+        case .deepseek: return (red: Double(0x59) / 255, green: Double(0x67) / 255, blue: Double(0x99) / 255)  // 大肥鱼 DeepSeek #596799
+        case .gpt: return (red: Double(0x87) / 255, green: Double(0x7A) / 255, blue: Double(0xD2) / 255)  // 龙娘 GPT #877AD2
+        case .gemini: return (red: Double(0x7F) / 255, green: Double(0x7E) / 255, blue: Double(0xD9) / 255)  // 哈基米 Gemini #7F7ED9
+        case .glm: return (red: Double(0x11) / 255, green: Double(0x11) / 255, blue: Double(0x11) / 255)  // 嘎啦嘛 GLM #111111 固定黑色
+        case .grok: return (red: Double(0xD9) / 255, green: Double(0xAF) / 255, blue: Double(0x7E) / 255)  // 小G Grok #D9AF7E
+        case .kimi: return (red: Double(0x3A) / 255, green: Double(0x3A) / 255, blue: Double(0x85) / 255)  // 月之暗面娘 Kimi #3A3A85
+        case .qwen: return (red: Double(0x7E) / 255, green: Double(0x89) / 255, blue: Double(0xD9) / 255)  // 千问大小姐 Qwen #7E89D9
         }
     }
 
-    var secondary: Color {
+    /// 次色 RGB 分量（同色相深一档，脚本同出）
+    var secondaryRGB: (red: Double, green: Double, blue: Double) {
         switch self {
-        case .claude: return Color(red: 1.00, green: 0.85, blue: 0.68)
-        case .deepseek: return Color(red: 0.68, green: 0.90, blue: 1.00)
-        case .gpt: return Color(red: 0.66, green: 0.98, blue: 0.82)
-        case .gemini: return Color(red: 0.96, green: 0.66, blue: 0.98)
-        case .glm: return Color(red: 0.72, green: 0.98, blue: 0.86)
-        case .grok: return Color(red: 1.00, green: 0.90, blue: 0.62)
-        case .kimi: return Color(red: 0.82, green: 0.72, blue: 1.00)
-        case .qwen: return Color(red: 1.00, green: 0.76, blue: 0.58)
+        case .claude: return (red: Double(0xAD) / 255, green: Double(0x53) / 255, blue: Double(0x2B) / 255)  // 大小姐 Claude #AD532B
+        case .deepseek: return (red: Double(0x3D) / 255, green: Double(0x4B) / 255, blue: Double(0x7A) / 255)  // 大肥鱼 DeepSeek #3D4B7A
+        case .gpt: return (red: Double(0x61) / 255, green: Double(0x54) / 255, blue: Double(0xA8) / 255)  // 龙娘 GPT #6154A8
+        case .gemini: return (red: Double(0x58) / 255, green: Double(0x57) / 255, blue: Double(0xAD) / 255)  // 哈基米 Gemini #5857AD
+        case .glm: return (red: Double(0x3A) / 255, green: Double(0x3A) / 255, blue: Double(0x3C) / 255)  // 嘎啦嘛 GLM #3A3A3C 深灰
+        case .grok: return (red: Double(0xAD) / 255, green: Double(0x86) / 255, blue: Double(0x57) / 255)  // 小G Grok #AD8657
+        case .kimi: return (red: Double(0x26) / 255, green: Double(0x26) / 255, blue: Double(0x6A) / 255)  // 月之暗面娘 Kimi #26266A
+        case .qwen: return (red: Double(0x57) / 255, green: Double(0x62) / 255, blue: Double(0xAD) / 255)  // 千问大小姐 Qwen #5762AD
         }
+    }
+
+    /// 强调色本体：填充、渐变、头像底色用真色
+    var tint: Color {
+        Color(red: tintRGB.red, green: tintRGB.green, blue: tintRGB.blue)
+    }
+
+    /// 兼容旧调用名（填充/渐变处仍写 primary，值即强调色 tint）
+    var primary: Color { tint }
+
+    var secondary: Color {
+        Color(red: secondaryRGB.red, green: secondaryRGB.green, blue: secondaryRGB.blue)
+    }
+
+    /// 前景可读版强调色：图标、文字、描边、系统 tint 用这个，保证深浅色都看得清。
+    /// 浅色模式把过亮的 tint 压暗（相对亮度 ≤0.18，对白底对比度 ≥4.5）；
+    /// 深色模式把过暗的 tint 提亮（亮度 ≥0.15）、过亮的压到 ≤0.30。
+    /// 嘎啦嘛本体是黑色：浅色模式就是黑色，深色模式提亮为中性灰（仍是黑灰系），
+    /// 不会出现黑底黑字/黑图标。色相不变，只调明暗。
+    var readableTint: Color {
+        let rgb = tintRGB
+        return Color(UIColor { traits in
+            var r = rgb.red, g = rgb.green, b = rgb.blue
+            let dark = traits.userInterfaceStyle == .dark
+            for _ in 0..<24 {
+                let luminance = AIFamily.relativeLuminance(red: r, green: g, blue: b)
+                if dark, luminance < 0.15 {
+                    r += (1 - r) * 0.12; g += (1 - g) * 0.12; b += (1 - b) * 0.12
+                } else if dark, luminance > 0.30 {
+                    r *= 0.88; g *= 0.88; b *= 0.88
+                } else if !dark, luminance > 0.18 {
+                    r *= 0.88; g *= 0.88; b *= 0.88
+                } else {
+                    break
+                }
+            }
+            return UIColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: 1)
+        })
+    }
+
+    /// 压在 tint 填充上的文字色：亮 tint 用深字、暗 tint（含嘎啦嘛黑）用白字
+    var onTint: Color {
+        AIFamily.relativeLuminance(red: tintRGB.red, green: tintRGB.green, blue: tintRGB.blue) > 0.18
+            ? Color.black.opacity(0.82)
+            : Color.white
+    }
+
+    /// WCAG 相对亮度（sRGB 线性化）
+    static func relativeLuminance(red: Double, green: Double, blue: Double) -> Double {
+        func linear(_ c: Double) -> Double {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
 
     /// 只按模型名本身判断是哪一家（旧消息缺 family 时唯一的推断依据）。
@@ -111,6 +188,25 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         default: return nil
         }
     }
+}
+
+// MARK: - 主人（用户）气泡：固定彩虹色
+
+/// 主人回复气泡固定彩虹渐变，不随当前 AI / 回复的 AI 变化。
+/// 七色横向排满（红橙黄绿蓝靛紫），短气泡也能看到完整彩虹；
+/// 色阶取中明度，配近黑文字在每一色上对比度都 ≥5.9，深浅色模式都可读。
+enum UserBubble {
+    static let rainbow: [Color] = [
+        Color(red: Double(0xFF) / 255, green: Double(0x8A) / 255, blue: Double(0x80) / 255),  // 红 #FF8A80
+        Color(red: Double(0xFF) / 255, green: Double(0xB7) / 255, blue: Double(0x4D) / 255),  // 橙 #FFB74D
+        Color(red: Double(0xFF) / 255, green: Double(0xF1) / 255, blue: Double(0x76) / 255),  // 黄 #FFF176
+        Color(red: Double(0x81) / 255, green: Double(0xC7) / 255, blue: Double(0x84) / 255),  // 绿 #81C784
+        Color(red: Double(0x64) / 255, green: Double(0xB5) / 255, blue: Double(0xF6) / 255),  // 蓝 #64B5F6
+        Color(red: Double(0x79) / 255, green: Double(0x86) / 255, blue: Double(0xCB) / 255),  // 靛 #7986CB
+        Color(red: Double(0xBA) / 255, green: Double(0x68) / 255, blue: Double(0xC8) / 255),  // 紫 #BA68C8
+    ]
+    /// 彩虹底上的文字色（固定近黑，不跟随深浅色模式翻白）
+    static let textColor = Color.black.opacity(0.88)
 }
 
 // MARK: - 每家 API 配置
