@@ -57,6 +57,9 @@ struct LLMAggregatorApp: App {
             ContentView()
                 .environmentObject(store)
                 .font(.app(.body))
+                // 草图固定字号设计：封顶 Dynamic Type 到默认档，
+                // 系统大字体不再把固定布局撑爆（主人截图对比）
+                .dynamicTypeSize(.large)
         }
     }
 

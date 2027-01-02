@@ -458,7 +458,19 @@ func modelNameParts(_ model: String) -> [ModelNamePart] {
         guard let first = t.first else { return t }
         return String(first).uppercased() + t.dropFirst()
     }
-    return core.split(separator: "-").enumerated().map { index, token in
+    // 连续纯数字段合并成点分版本（claude-opus-5-5 显示 Opus 5.5，
+    // 不是截图里的 Opus 5 5）；原始 id 不变
+    var tokens: [String] = []
+    for rawToken in core.split(separator: "-").map(String.init) {
+        if let last = tokens.last,
+           last.allSatisfy({ $0.isNumber || $0 == "." }),
+           rawToken.allSatisfy({ $0.isNumber }) {
+            tokens[tokens.count - 1] = last + "." + rawToken
+        } else {
+            tokens.append(rawToken)
+        }
+    }
+    return tokens.enumerated().map { index, token in
         let tok = String(token)
         let lower = tok.lowercased()
         if index == 0 {

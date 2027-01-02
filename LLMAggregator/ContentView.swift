@@ -73,10 +73,28 @@ struct FlowLayout: Layout {
 }
 
 extension Font {
-    /// 系统字体按字阶走 Dynamic Type（主人 2027-01-02 要求去掉
-    /// 全局自定义字体强制，正式包不打包字体文件、不做字体注册）
+    /// 系统字体、字号钉死为草图 px 值（主人 2027-01-02 去掉全局
+    /// 自定义字体；截图对比发现手机大字体 Dynamic Type 把正文/
+    /// 设置行放大到撑爆固定布局：顶栏与头像条溢出屏幕、八家
+    /// 名字竖排、气泡贴边。草图是固定字号设计，这里按字阶映射
+    /// 固定 pt，不再随系统大字体缩放，布局与草图一比一。）
     static func app(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> Font {
-        Font.system(style).weight(weight)
+        let size: CGFloat
+        switch style {
+        case .largeTitle: size = 34
+        case .title: size = 28
+        case .title2: size = 22
+        case .title3: size = 20
+        case .headline: size = 17
+        case .body: size = 16
+        case .callout: size = 16
+        case .subheadline: size = 15
+        case .footnote: size = 13
+        case .caption: size = 12
+        case .caption2: size = 11
+        @unknown default: size = 16
+        }
+        return Font.system(size: size, weight: weight)
     }
 }
 
@@ -197,24 +215,24 @@ struct ModelNameView: View {
                 .foregroundStyle(LinearGradient(
                     colors: [readable, secondary],
                     startPoint: .leading, endPoint: .trailing))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: !compact, vertical: false)
         case .family:
             Text(part.text)
                 .font(.system(size: fontSize, weight: .semibold, design: .rounded))
                 .foregroundStyle(.primary.opacity(0.88))
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: !compact, vertical: false)
         case .version:
             Text(part.text)
                 .font(.system(size: fontSize, weight: .heavy, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: !compact, vertical: false)
         case .tag:
             if flat {
                 Text(part.text)
                     .font(.system(size: fontSize, weight: .bold, design: .rounded))
                     .foregroundStyle(readable)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: !compact, vertical: false)
             } else {
                 Text(part.text.uppercased())
                     .font(.system(size: fontSize * 0.66, weight: .heavy, design: .rounded))
@@ -231,7 +249,7 @@ struct ModelNameView: View {
                             startPoint: .top, endPoint: .center))
                     }
                     .shadow(color: primary.opacity(0.35), radius: 3, y: 1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .fixedSize(horizontal: !compact, vertical: false)
             }
         }
     }
@@ -243,17 +261,17 @@ struct ModelNameView: View {
 /// 液态玻璃底色（深浅色自适应）：regularMaterial 磨砂打底，之上压一层
 /// 够实的底色——磨砂质感看得见，文字对比度也稳，浅色近白、深色近黑灰。
 enum LiquidGlass {
-    /// 承载文字的玻璃底（栏/弹窗/胶囊）：压在磨砂上 0.78~0.84
+    /// 承载文字的玻璃底（栏/弹窗/胶囊）：压在磨砂上 0.62~0.66，透出氛围色（草图材质对比：旧版太实、像纯白卡）
     static let solid = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.10, green: 0.10, blue: 0.13, alpha: 0.84)
-            : UIColor(white: 1, alpha: 0.78)
+            ? UIColor(red: 0.10, green: 0.10, blue: 0.13, alpha: 0.66)
+            : UIColor(white: 1, alpha: 0.62)
     })
-    /// 气泡/列表卡片底：更实（0.86~0.90），正文长时间阅读不累
+    /// 气泡/列表卡片底：更实（0.72~0.76），正文看得清又透玻璃感
     static let solidStrong = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
-            ? UIColor(red: 0.13, green: 0.13, blue: 0.16, alpha: 0.90)
-            : UIColor(white: 1, alpha: 0.86)
+            ? UIColor(red: 0.13, green: 0.13, blue: 0.16, alpha: 0.76)
+            : UIColor(white: 1, alpha: 0.72)
     })
     /// 次级实色（输入框内芯/未选中胶囊）
     static let solidMuted = Color(UIColor { traits in
@@ -285,8 +303,8 @@ struct LiquidGlassSurface: View {
             // 全幅渐变叠加，每张卡滚动时多合成一遍；视觉不变）
             shape.fill(LinearGradient(
                 stops: [
-                    .init(color: Color.white.opacity(0.34), location: 0),
-                    .init(color: (family?.primary ?? Color.clear).opacity(0.18),
+                    .init(color: Color.white.opacity(0.42), location: 0),
+                    .init(color: (family?.primary ?? Color.clear).opacity(0.22),
                           location: 0.35),
                     .init(color: (family?.secondary ?? Color.clear).opacity(0.08),
                           location: 0.7),
@@ -724,12 +742,22 @@ struct SketchBottomSheet<Content: View>: View {
     var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
-                // sheet-handle：58x6 渐变抓手
+                // sheet-handle：58x6 渐变抓手（自适应家族色，中间为两色自然混合，
+                // 不再插入白色，避免中间发白发灰）
                 Capsule()
                     .fill(LinearGradient(
-                        colors: [family.primary, Color.white.opacity(0.95),
-                                 family.secondary],
+                        stops: [
+                            .init(color: family.primary.opacity(0.72), location: 0),
+                            .init(color: family.primary, location: 0.34),
+                            .init(color: family.secondary, location: 0.66),
+                            .init(color: family.secondary.opacity(0.72), location: 1),
+                        ],
                         startPoint: .leading, endPoint: .trailing))
+                    .overlay {
+                        Capsule().fill(LinearGradient(
+                            colors: [Color.white.opacity(0.38), Color.clear],
+                            startPoint: .top, endPoint: .bottom))
+                    }
                     .frame(width: 58, height: 6)
                     .shadow(color: family.primary.opacity(0.55), radius: 7, y: 2)
                     .padding(.top, 13)
@@ -1056,17 +1084,19 @@ struct ContentView: View {
                                   label: "历史对话") { showHistory = true }
         Button { showModels = true } label: {
             HStack(spacing: 8) {
-                FamilyAvatar(family: store.selectedFamily, size: 36)
+                FamilyAvatar(family: store.selectedFamily, size: 34)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(store.selectedFamily.nickname)
                             .font(.system(size: 15, weight: .bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         Text(store.selectedFamily.originalName)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                     if store.currentModel.isEmpty {
                         Text("未选模型")
@@ -1091,13 +1121,14 @@ struct ContentView: View {
                             .foregroundStyle(store.selectedFamily.readableTint)
                     }
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.75)
                 }
+                .layoutPriority(1)
             }
             .padding(.leading, 6)
-            .padding(.trailing, 11)
+            .padding(.trailing, 9)
             .padding(.vertical, 5)
-            .frame(maxWidth: .infinity)
+            .frame(minWidth: 0, maxWidth: .infinity)
             .frame(height: 52)
             .background {
                 let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
@@ -1497,11 +1528,13 @@ struct FamilyStripView: View, Equatable {
     let onLongPress: (AIFamily) -> Void
 
     var body: some View {
-        // 草图 .ai-strip：8 等分网格 gap2 padding 6/8/8，无整条容器底
-        HStack(spacing: 2) {
+        // 草图 .ai-strip：8 等分网格 gap2 padding 6/8/8，无整条容器底。
+        // 必须用网格强制等分：HStack 按内容最小宽排布，八家名字
+        // 总宽超过屏宽时整条溢出、首尾被裁（主人截图）。
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2),
+                                 count: 8), spacing: 0) {
             ForEach(AIFamily.allCases) { family in
                 familyChip(family)
-                    .frame(maxWidth: .infinity)
             }
         }
         .padding(.horizontal, 8)
@@ -1704,7 +1737,15 @@ struct MessageRow: View, Equatable {
         if message.role == .user {
             HStack(alignment: .bottom, spacing: 8) {
                 Spacer(minLength: 40)
-                Text(message.content)
+                VStack(alignment: .trailing, spacing: 6) {
+                    // 主人气泡上方写名字，与 AI 气泡上方外号行对齐
+                    // （主人 2027-01-02 反馈：我的气泡上面没写名字）
+                    Text("主人")
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .padding(.trailing, 2)
+                    Text(message.content)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(UserBubble.textColor)
                     .textSelection(.enabled)
@@ -1728,6 +1769,7 @@ struct MessageRow: View, Equatable {
                             startPoint: .top, endPoint: .bottom))
                     }
                     .shadow(color: Color.purple.opacity(0.35), radius: 14, y: 6)
+                }
             }
         } else {
             HStack(alignment: .top, spacing: AppLayout.avatarGap) {
@@ -1776,8 +1818,8 @@ struct MessageRow: View, Equatable {
                             style: .continuous)
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.55),
-                                             readable.opacity(0.35),
+                                    colors: [Color.white.opacity(0.35),
+                                             readable.opacity(0.18),
                                              LiquidGlass.edge],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing),
@@ -1842,8 +1884,8 @@ struct MessageRow: View, Equatable {
         }
     }
 
-    /// 助手气泡：液态玻璃——regularMaterial 磨砂 + 够实底色 + 家族色
-    /// 氛围渐变 + 镜面高光，完整四角大圆角，正文高对比。
+    /// 助手气泡：液态玻璃——草图同款低 alpha tint（无模糊）+ 家族色
+    /// 氛围渐变 + 顶部内高光，完整四角大圆角，正文高对比。
     /// 帧率靠 MessageRow Equatable 只重绘当前气泡，不靠去掉磨砂。
     private var assistantBubble: some View {
         // 草图 ai bubble：radius20、左上 7
@@ -1852,12 +1894,17 @@ struct MessageRow: View, Equatable {
             bottomTrailingRadius: 20, topTrailingRadius: 20,
             style: .continuous)
         return ZStack {
-            shape.fill(.regularMaterial)
-            shape.fill(LiquidGlass.solidStrong)
+            // 草图材质：气泡无 backdrop 模糊，浅色白72% / 深色白8%极淡
+            // tint 透出氛围色；旧版 regularMaterial+实底太白太实。
+            shape.fill(Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(white: 1, alpha: 0.08)
+                    : UIColor(white: 1, alpha: 0.72)
+            }))
             shape.fill(LinearGradient(
                 stops: [
-                    .init(color: Color.white.opacity(0.26), location: 0),
-                    .init(color: primary.opacity(0.15), location: 0.4),
+                    .init(color: Color.white.opacity(0.36), location: 0),
+                    .init(color: primary.opacity(0.20), location: 0.4),
                     .init(color: secondary.opacity(0.07), location: 0.75),
                     .init(color: Color.clear, location: 1),
                 ],
@@ -1945,6 +1992,38 @@ struct RichContentView: View {
 /// 的段落整段跳过重排版。旧版整份正文是一个 Text，每批刷新
 /// （最快 40ms 一次）把几千上万字全文重新断行排版，是长回复
 /// 流式掉帧的主因之一。
+/// 内联 Markdown 缓存：段落定稿后不重复解析，流式只解析变化段
+final class InlineMarkdownCache {
+    static let shared = InlineMarkdownCache()
+    private let lock = NSLock()
+    private var entries: [String: AttributedString] = [:]
+    func attributed(_ text: String) -> AttributedString {
+        lock.lock()
+        defer { lock.unlock() }
+        if let hit = entries[text] { return hit }
+        var lines: [String] = []
+        for raw in text.components(separatedBy: "\n") {
+            var line = raw
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#") {
+                let title = trimmed.drop(while: { $0 == "#" || $0 == " " })
+                line = "**\(title)**"
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                line = "• " + String(trimmed.dropFirst(2))
+            }
+            lines.append(line)
+        }
+        let joined = lines.joined(separator: "\n")
+        let parsed = (try? AttributedString(
+            markdown: joined,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(joined)
+        if entries.count > 300 { entries.removeAll(keepingCapacity: true) }
+        entries[text] = parsed
+        return parsed
+    }
+}
+
 struct ParagraphView: View, Equatable {
     static func == (a: ParagraphView, b: ParagraphView) -> Bool {
         a.fingerprint == b.fingerprint
@@ -1953,9 +2032,12 @@ struct ParagraphView: View, Equatable {
     /// 段落指纹（字节数+头尾）在切分时算一次，比较不扫全文
     let fingerprint: String
     var body: some View {
-        Text(text)
+        // 草图正文渲染 Markdown（加粗/斜体/行内代码）；旧版纯
+        // Text 把 ** 原样显示在气泡里（主人截图），改内联解析，
+        // 标题/列表行先转成加粗/圆点再解析，结果按指纹缓存。
+        Text(InlineMarkdownCache.shared.attributed(text))
             .font(.app(.body))
-            .lineSpacing(2)
+            .lineSpacing(5)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -4226,10 +4308,18 @@ struct HistoryView: View {
         VStack(spacing: 0) {
             Capsule()
                 .fill(LinearGradient(
-                    colors: [store.selectedFamily.primary,
-                             Color.white.opacity(0.95),
-                             store.selectedFamily.secondary],
+                    stops: [
+                        .init(color: store.selectedFamily.primary.opacity(0.72), location: 0),
+                        .init(color: store.selectedFamily.primary, location: 0.34),
+                        .init(color: store.selectedFamily.secondary, location: 0.66),
+                        .init(color: store.selectedFamily.secondary.opacity(0.72), location: 1),
+                    ],
                     startPoint: .leading, endPoint: .trailing))
+                .overlay {
+                    Capsule().fill(LinearGradient(
+                        colors: [Color.white.opacity(0.38), Color.clear],
+                        startPoint: .top, endPoint: .bottom))
+                }
                 .frame(width: 58, height: 6)
                 .padding(.top, 13)
                 .padding(.bottom, 8)
@@ -5049,8 +5139,11 @@ struct SettingsView: View {
             ZStack {
                 AmbientBackground(family: store.selectedFamily)
                 VStack(spacing: 0) {
+                    // NavigationStack 已让出状态栏安全区，这里只留
+                    // 小间距；旧版再加 52 顶部空白翻倍（主人截图）
                     SketchPageHeader(title: "设置",
                                      family: store.selectedFamily,
+                                     topPadding: 8,
                                      onBack: onClose)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
@@ -5219,10 +5312,15 @@ struct SettingsView: View {
                 FamilyAvatar(family: family, size: 36)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
-                        Text(family.nickname).font(.app(.body, weight: .medium))
+                        Text(family.nickname)
+                            .font(.app(.body, weight: .medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Text(family.originalName)
                             .font(.app(.caption2))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                     if config.model.isEmpty {
                         Text("未选模型")
