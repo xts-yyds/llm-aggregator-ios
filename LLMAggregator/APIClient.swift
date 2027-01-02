@@ -370,7 +370,7 @@ struct CloudClient {
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             var text = ""
             for try await line in bytes.lines { text += line }
-            throw APIError.http(status: http.statusCode, body: Self.extractError(text))
+            throw APIError.http(status: http.statusCode, body: APIError.extractError(text))
         }
 
         var finish = ""
