@@ -1518,25 +1518,51 @@ final class ChatStore: ObservableObject {
                             .sorted { $0.createdAt < $1.createdAt }
                     }
                     conversations[i] = conv
-                } else if let legacyEvidence {
-                    // 本地这份更新、不能整段被云端覆盖时，归属纠正也不能
-                    // 被挡在门外：只把同 id 旧回复的头像/标注纠正回云端
-                    // 证据那家，本地正文和新消息原样保留。
-                    // （之前就是这里把纠正挡掉，手机上一直显示大小姐。）
-                    let cloudIDs = Set(conv.messages.map(\.id))
-                    for j in conversations[i].messages.indices
-                    where conversations[i].messages[j].role == .assistant
-                        && cloudIDs.contains(conversations[i].messages[j].id) {
-                        conversations[i].messages[j].family = legacyEvidence
-                        if !cloudConvModel.isEmpty {
-                            conversations[i].messages[j].model = cloudConvModel
+                } else {
+                    // 本地这份更新或时间持平时，不能整段用云端覆盖；但旧逻辑
+                    // 只纠正家族，会把云端后写入的真实扣费/耗时/思考字段挡在
+                    // 门外（主人已登录却看不到网页端已落账的费用）。这里只对
+                    // 同 ID 消息补本地缺失的元数据，不反向覆盖本地正文。
+                    let cloudByID = Dictionary(
+                        msgs.map { ($0.id, $0) },
+                        uniquingKeysWith: { _, newer in newer })
+                    for j in conversations[i].messages.indices {
+                        guard let cloud = cloudByID[conversations[i].messages[j].id] else { continue }
+                        if conversations[i].messages[j].costRecorded != true,
+                           cloud.costRecorded == true {
+                            conversations[i].messages[j].costRecorded = true
+                            conversations[i].messages[j].actualCost = cloud.actualCost
+                            conversations[i].messages[j].balanceAfter = cloud.balanceAfter
+                        }
+                        if conversations[i].messages[j].durationSeconds == nil,
+                           let duration = cloud.durationSeconds {
+                            conversations[i].messages[j].durationSeconds = duration
+                        }
+                        if conversations[i].messages[j].thinkingEffortRecorded != true,
+                           cloud.thinkingEffortRecorded == true {
+                            conversations[i].messages[j].thinkingEffort = cloud.thinkingEffort
+                            conversations[i].messages[j].thinkingEffortRecorded = true
                         }
                     }
-                    conversations[i].family = legacyEvidence
-                    if !cloudConvModel.isEmpty {
-                        conversations[i].model = cloudConvModel
+                    if let legacyEvidence {
+                        // 归属纠正也不能被挡在门外：只把同 id 旧回复的头像/标注纠正回云端
+                        // 证据那家，本地正文和新消息原样保留。
+                        // （之前就是这里把纠正挡掉，手机上一直显示大小姐。）
+                        let cloudIDs = Set(conv.messages.map(\.id))
+                        for j in conversations[i].messages.indices
+                        where conversations[i].messages[j].role == .assistant
+                            && cloudIDs.contains(conversations[i].messages[j].id) {
+                            conversations[i].messages[j].family = legacyEvidence
+                            if !cloudConvModel.isEmpty {
+                                conversations[i].messages[j].model = cloudConvModel
+                            }
+                        }
+                        conversations[i].family = legacyEvidence
+                        if !cloudConvModel.isEmpty {
+                            conversations[i].model = cloudConvModel
+                        }
+                        conversations[i].titleFamily = legacyEvidence
                     }
-                    conversations[i].titleFamily = legacyEvidence
                 }
             } else {
                 conversations.append(conv)

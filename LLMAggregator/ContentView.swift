@@ -125,10 +125,14 @@ struct FamilyAvatar: View {
             }
         }
             .frame(width: size, height: size)
-            .background(family.tint.opacity(0.24))
+            .background(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.28), Color.white.opacity(0.05)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+            )
             .clipShape(Circle())
             .overlay {
-                Circle().strokeBorder(family.readableTint.opacity(0.45), lineWidth: 1.2)
+                Circle().strokeBorder(LiquidGlass.edge, lineWidth: 1)
             }
             .accessibilityHidden(true)
     }
@@ -973,17 +977,18 @@ struct ContentView: View {
                         .equatable()
                     }
                     messageList
+                    // 网页是 chat 独立滚动 + composer 正常占位的 flex 列，
+                    // 不是悬浮在滚动内容上的 inset；否则消息会从输入栏外沿
+                    // 和底部安全区缝隙里透出来（主人真机截图反馈的层叠问题）。
+                    ComposerView(family: store.selectedFamily,
+                                 isSending: store.isSending,
+                                 toast: toast,
+                                 focus: $composerFocused,
+                                 onSend: { store.send($0) },
+                                 onStop: { store.stopGenerating() },
+                                 onAttach: { showToast("附件面板将在下一步对齐") })
+                        .equatable()
                 }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                ComposerView(family: store.selectedFamily,
-                             isSending: store.isSending,
-                             toast: toast,
-                             focus: $composerFocused,
-                             onSend: { store.send($0) },
-                             onStop: { store.stopGenerating() },
-                             onAttach: { showToast("附件面板将在下一步对齐") })
-                    .equatable()
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .navigationBar)
@@ -1561,14 +1566,23 @@ struct FamilyStripView: View, Equatable {
         // 时序一变就漏。拖动超过 12pt 长按与点按都取消（横滑头像条
         // 不误触）。不用 Button 是因为 Button 的点按无法与长按互斥。
         return VStack(spacing: 2) {
-            // 网页头像条没有“已配置”绿点；配置状态保留在数据层，不改变主页视觉。
             FamilyAvatar(family: family, size: 42)
                 .scaleEffect(selected ? 1.1 : 1)
-            Text(family.nickname)
-                .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
+            HStack(spacing: 3) {
+                Text(family.nickname)
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                // 网页最新样式：已配置家族在昵称后显示 6pt 绿点，
+                // 不是头像角标（.ai-cell.configured .nick::after）。
+                if configuredFamilies.contains(family) {
+                    Circle()
+                        .fill(Color(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255))
+                        .frame(width: 6, height: 6)
+                        .offset(y: 1)
+                }
+            }
             Text(family.originalName)
                 .font(.system(size: 8.5))
                 .foregroundStyle(.secondary)
@@ -1760,7 +1774,7 @@ struct MessageRow: View, Equatable {
     var body: some View {
         if message.role == .user {
             HStack(alignment: .bottom, spacing: 8) {
-                Spacer(minLength: 40)
+                Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 8) {
                     // 主人气泡上方写名字，与 AI 气泡上方外号行对齐
                     // （主人 2027-01-02 反馈：我的气泡上面没写名字）
@@ -1772,9 +1786,9 @@ struct MessageRow: View, Equatable {
                     Text(message.content)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(UserBubble.textColor)
+                    .lineSpacing(7)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 300, alignment: .trailing)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 12)
                     .background {
@@ -1824,26 +1838,12 @@ struct MessageRow: View, Equatable {
                         costLabel
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    Group {
-                        if message.content.isEmpty {
-                            ProgressView().controlSize(.small)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 4)
-                        } else {
-                            RichContentView(text: message.content, family: family,
-                                            messageID: message.id,
-                                            codeAutoFollow: generationStartedAt != nil && codeAutoFollow)
-                        }
-                    }
-                    // 气泡列撑满头像右侧全部可用宽并左对齐：旧版靠
-                    // 内容定宽 + 尾部 Spacer，代码卡/标题栏一溢出
-                    // 气泡就被顶歪、四角显示不完整。现在气泡宽度
-                    // 只由屏幕宽决定，内部一律在框内排版/换行。
+                    AssistantMessageBody(
+                        message: message,
+                        family: family,
+                        codeAutoFollow: generationStartedAt != nil && codeAutoFollow
+                    )
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AppLayout.bubblePaddingH)
-                    .padding(.vertical, AppLayout.bubblePaddingV)
-                    .background { assistantBubble }
-                    .shadow(color: Color.black.opacity(0.16), radius: 13, y: 5)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1982,6 +1982,547 @@ struct MessageRow: View, Equatable {
             .padding(.vertical, 2.5)
             .background(metaChipFill)
             .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+
+/// AI 消息正文：网页不是把所有内容塞进同一个大气泡，而是每段文字一个
+/// `.bubble.md`，代码/HTML 文件是与气泡并列的 `.deliver` 卡片。
+struct AssistantMessageBody: View {
+    let message: ChatMessage
+    let family: AIFamily?
+    let codeAutoFollow: Bool
+
+    var body: some View {
+        if message.content.isEmpty {
+            ProgressView().controlSize(.small)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .webAssistantBubble()
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .text(let text):
+                        TextWithMedia(text: text, family: family)
+                            .webAssistantBubble()
+                    case .code(let lang, let code):
+                        if Self.isHTML(lang: lang, code: code) {
+                            WebHTMLDeliveryCard(
+                                code: code,
+                                family: family,
+                                autoFollow: codeAutoFollow
+                            )
+                        } else {
+                            WebCodeDeliveryCard(
+                                lang: lang,
+                                code: code,
+                                family: family,
+                                autoFollow: codeAutoFollow
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var segments: [RichSegment] {
+        RichSegmentCache.shared.segments(messageID: message.id, text: message.content)
+    }
+
+    private static func isHTML(lang: String, code: String) -> Bool {
+        let normalized = lang.lowercased()
+        if ["html", "htm"].contains(normalized) { return true }
+        let head = String(code.prefix(1024)).lowercased()
+        return head.contains("<html") || head.contains("<!doctype html")
+    }
+}
+
+private struct WebAssistantBubbleModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: 7, bottomLeadingRadius: 20,
+            bottomTrailingRadius: 20, topTrailingRadius: 20,
+            style: .continuous)
+        content
+            .padding(.horizontal, 15)
+            .padding(.vertical, 12)
+            .background(shape.fill(Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(white: 1, alpha: 0.08)
+                    : UIColor(white: 1, alpha: 0.72)
+            })))
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.28))
+                    .frame(height: 1)
+            }
+            .overlay {
+                shape.strokeBorder(Color(UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor.white.withAlphaComponent(0.16)
+                        : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
+                }), lineWidth: 1)
+            }
+            .clipShape(shape)
+            .shadow(color: Color.black.opacity(0.16), radius: 16, y: 8)
+    }
+}
+
+extension View {
+    func webAssistantBubble() -> some View {
+        modifier(WebAssistantBubbleModifier())
+    }
+}
+
+/// 网页版非 HTML 代码交付卡：标题取首个有效代码行；第二排只有语言和
+/// 字节数；代码深色盒固定最大高度；操作按钮在卡片底部，而不是标题右侧。
+struct WebCodeDeliveryCard: View {
+    let lang: String
+    let code: String
+    let family: AIFamily?
+    var autoFollow: Bool = false
+
+    @EnvironmentObject private var store: ChatStore
+    @State private var showFullCode = false
+    @State private var shareFile: ShareFile?
+
+    private var accent: Color { family?.primary ?? Color(red: 0.435, green: 0.365, blue: 0.941) }
+    private var accent2: Color { family?.secondary ?? Color(red: 0.557, green: 0.439, blue: 0.988) }
+
+    private var label: String {
+        let value = lang.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? "代码" : value.uppercased()
+    }
+
+    private var title: String {
+        let firstLine = code
+            .split(separator: "\n")
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
+            .trimmingCharacters(in: .whitespaces)
+        guard let firstLine, !firstLine.isEmpty else { return "代码交付" }
+        return String(firstLine.prefix(60))
+    }
+
+    private var panelColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 24 / 255, green: 26 / 255, blue: 44 / 255, alpha: 0.72)
+                : UIColor(white: 1, alpha: 0.78)
+        })
+    }
+
+    private var borderColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.16)
+                : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
+        })
+    }
+
+    private var mutedFill: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.07)
+                : UIColor(red: 20 / 255, green: 22 / 255, blue: 50 / 255, alpha: 0.05)
+        })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 16.5, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    Text(label)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            LinearGradient(colors: [accent, accent2],
+                                           startPoint: .topLeading,
+                                           endPoint: .bottomTrailing)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    Text(fmtFileSize(code.utf8.count))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(mutedFill)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(borderColor, lineWidth: 1)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.top, 11)
+            .padding(.bottom, 9)
+
+            CodeTextView(
+                code: code,
+                autoFollow: autoFollow,
+                initialFollow: true,
+                fontSize: 12.5,
+                textColor: UIColor(red: 0xC9 / 255, green: 0xE7 / 255, blue: 0xFF / 255, alpha: 1),
+                textInsets: UIEdgeInsets(top: 13, left: 15, bottom: 13, right: 15),
+                lineHeightMultiple: 1.65,
+                showsScrollIndicator: false
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 230)
+            .background(Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 8 / 255, green: 10 / 255, blue: 22 / 255, alpha: 0.82)
+                    : UIColor(red: 0x14 / 255, green: 0x17 / 255, blue: 0x2E / 255, alpha: 1)
+            }))
+
+            HStack(spacing: 7) {
+                Button {
+                    showFullCode = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 15, weight: .bold))
+                        Text("全屏")
+                    }
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(minWidth: 104, minHeight: 40)
+                    .background(
+                        LinearGradient(colors: [accent, accent2],
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing)
+                    )
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.45))
+                            .frame(height: 1)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
+                }
+                .buttonStyle(WebDeliverButtonStyle())
+
+                webActionButton("复制") {
+                    UIPasteboard.general.string = code
+                    store.showToast("已复制")
+                }
+
+                webActionButton("下载") {
+                    downloadCode()
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+        }
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(panelColor))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(0.30))
+                .frame(height: 1)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: Color.black.opacity(0.22), radius: 17, y: 7)
+        .fullScreenCover(isPresented: $showFullCode) {
+            FullCodeView(title: title, code: code, family: family, typeText: label)
+        }
+        .sheet(item: $shareFile) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    private func webActionButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(.primary)
+                .frame(height: 40)
+                .padding(.horizontal, 14)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(mutedFill))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 1)
+                }
+        }
+        .buttonStyle(WebDeliverButtonStyle())
+    }
+
+    private func downloadCode() {
+        let ext: String
+        switch lang.lowercased() {
+        case "js", "javascript": ext = "js"
+        case "ts", "typescript": ext = "ts"
+        case "py", "python": ext = "py"
+        case "css": ext = "css"
+        case "json": ext = "json"
+        case "html", "htm": ext = "html"
+        case "swift": ext = "swift"
+        case "kotlin": ext = "kt"
+        case "java": ext = "java"
+        case "go": ext = "go"
+        case "rs", "rust": ext = "rs"
+        case "sh", "bash": ext = "sh"
+        default: ext = "txt"
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("code-delivery.\(ext)")
+        try? Data(code.utf8).write(to: url, options: .atomic)
+        shareFile = ShareFile(url: url)
+        store.showToast("已开始下载")
+    }
+}
+
+struct WebHTMLDeliveryCard: View {
+    let code: String
+    let family: AIFamily?
+    var autoFollow: Bool = false
+
+    @EnvironmentObject private var store: ChatStore
+    @State private var showPreview = false
+    @State private var showSource = false
+    @State private var shareFile: ShareFile?
+
+    private var accent: Color { family?.primary ?? Color(red: 0.435, green: 0.365, blue: 0.941) }
+    private var accent2: Color { family?.secondary ?? Color(red: 0.557, green: 0.439, blue: 0.988) }
+
+    private var title: String {
+        let head = String(code.prefix(6000))
+        guard let range = head.range(
+            of: "<title[^>]*>([^<]+)</title>",
+            options: [.regularExpression, .caseInsensitive]) else {
+            return "网页交付"
+        }
+        let raw = String(head[range])
+        let value = raw
+            .replacingOccurrences(of: "</?title[^>]*>", with: "",
+                                  options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return "网页交付" }
+        return String(value.prefix(80)) + " · 网页交付"
+    }
+
+    private var isCompleteHTML: Bool {
+        code.suffix(4096).range(of: "</html>", options: .caseInsensitive) != nil
+    }
+
+    private var panelColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 24 / 255, green: 26 / 255, blue: 44 / 255, alpha: 0.72)
+                : UIColor(white: 1, alpha: 0.78)
+        })
+    }
+
+    private var borderColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.16)
+                : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
+        })
+    }
+
+    private var mutedFill: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.07)
+                : UIColor(red: 20 / 255, green: 22 / 255, blue: 50 / 255, alpha: 0.05)
+        })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 16.5, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    Text("HTML")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            LinearGradient(colors: [accent, accent2],
+                                           startPoint: .topLeading,
+                                           endPoint: .bottomTrailing)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    Text(fmtFileSize(code.utf8.count))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(mutedFill)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(borderColor, lineWidth: 1)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+            }
+            .padding(.horizontal, 13)
+            .padding(.top, 11)
+            .padding(.bottom, 9)
+
+            if isCompleteHTML {
+                DeferredWebPreview(html: code, family: family, height: 340, cardChrome: false)
+                    .frame(maxWidth: .infinity)
+            } else {
+                CodeTextView(
+                    code: code,
+                    autoFollow: autoFollow,
+                    initialFollow: true,
+                    fontSize: 12.5,
+                    textColor: UIColor(red: 0xC9 / 255, green: 0xE7 / 255, blue: 0xFF / 255, alpha: 1),
+                    textInsets: UIEdgeInsets(top: 13, left: 15, bottom: 13, right: 15),
+                    lineHeightMultiple: 1.65,
+                    showsScrollIndicator: false
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: 340)
+                .background(Color(UIColor(red: 8 / 255, green: 10 / 255, blue: 22 / 255, alpha: 0.82)))
+            }
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 7) {
+                    fullScreenButton
+                    sourceButton
+                    copyButton
+                    downloadButton
+                }
+                VStack(spacing: 7) {
+                    fullScreenButton
+                    HStack(spacing: 7) {
+                        sourceButton
+                        copyButton
+                        downloadButton
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+        }
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(panelColor))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(0.30))
+                .frame(height: 1)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(borderColor, lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: Color.black.opacity(0.22), radius: 17, y: 7)
+        .fullScreenCover(isPresented: $showPreview) {
+            HTMLPreviewView(title: title, html: code, family: family)
+        }
+        .fullScreenCover(isPresented: $showSource) {
+            FullCodeView(title: title, code: code, family: family, typeText: "HTML")
+        }
+        .sheet(item: $shareFile) { file in
+            ShareSheet(items: [file.url])
+        }
+    }
+
+    private var fullScreenButton: some View {
+        Button {
+            showPreview = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 15, weight: .bold))
+                Text("全屏")
+            }
+            .font(.system(size: 13.5, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(minWidth: 104, minHeight: 40)
+            .background(
+                LinearGradient(colors: [accent, accent2],
+                               startPoint: .topLeading,
+                               endPoint: .bottomTrailing)
+            )
+            .overlay(alignment: .top) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(height: 1)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
+        }
+        .buttonStyle(WebDeliverButtonStyle())
+    }
+
+    private var sourceButton: some View {
+        ghostButton("源码") { showSource = true }
+    }
+
+    private var copyButton: some View {
+        ghostButton("复制") {
+            UIPasteboard.general.string = code
+            store.showToast("已复制")
+        }
+    }
+
+    private var downloadButton: some View {
+        ghostButton("下载") { downloadHTML() }
+    }
+
+    private func ghostButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(.primary)
+                .frame(height: 40)
+                .padding(.horizontal, 14)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(mutedFill))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(borderColor, lineWidth: 1)
+                }
+        }
+        .buttonStyle(WebDeliverButtonStyle())
+    }
+
+    private func downloadHTML() {
+        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
+        let base = title
+            .components(separatedBy: invalid)
+            .joined(separator: "_")
+        let filename = String(base.prefix(80)).isEmpty ? "网页交付" : String(base.prefix(80))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(filename).html")
+        try? Data(code.utf8).write(to: url, options: .atomic)
+        shareFile = ShareFile(url: url)
+        store.showToast("已开始下载")
+    }
+}
+
+private struct WebDeliverButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -2162,7 +2703,7 @@ struct TextWithMedia: View {
     @State private var paragraphBox = ParagraphBox()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(paragraphBox.paragraphs(in: text).enumerated()),
                     id: \.offset) { _, paragraph in
                 paragraph.equatable()
@@ -3540,6 +4081,21 @@ struct CodeTextView: UIViewRepresentable {
     /// 刚出现时是否默认跟随：聊天里的代码卡是，全屏查看不是（从头看起，
     /// 主人自己滑到代码底部后才开始跟随）
     var initialFollow: Bool = false
+    var fontSize: CGFloat = 13
+    var textColor: UIColor = .label
+    var textInsets: UIEdgeInsets = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+    var lineHeightMultiple: CGFloat = 1
+    var showsScrollIndicator: Bool = true
+
+    private var textAttributes: [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineHeightMultiple = lineHeightMultiple
+        return [
+            .font: UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraph
+        ]
+    }
 
     final class Coordinator: NSObject, UITextViewDelegate {
         /// 是否贴着代码底部跟随（只由主人自己的滚动改变，
@@ -3567,17 +4123,17 @@ struct CodeTextView: UIViewRepresentable {
         let view = UITextView()
         view.isEditable = false
         view.isSelectable = true
-        view.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.textColor = .label
+        view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        view.textColor = textColor
         view.backgroundColor = .clear
-        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        view.textContainerInset = textInsets
         view.textContainer.lineFragmentPadding = 0
         view.alwaysBounceVertical = true
-        view.showsVerticalScrollIndicator = true
+        view.showsVerticalScrollIndicator = showsScrollIndicator
         view.delegate = context.coordinator
         // 长代码懒排版：只排看得见的部分，不整份 ensureLayout
         view.layoutManager.allowsNonContiguousLayout = true
-        view.text = code
+        view.attributedText = NSAttributedString(string: code, attributes: textAttributes)
         context.coordinator.currentCode = code
         return view
     }
@@ -3597,10 +4153,9 @@ struct CodeTextView: UIViewRepresentable {
                                 as: UTF8.self)
             view.textStorage.append(NSAttributedString(
                 string: suffix,
-                attributes: [.font: UIFont.monospacedSystemFont(ofSize: 13, weight: .regular),
-                             .foregroundColor: UIColor.label]))
+                attributes: textAttributes))
         } else {
-            view.text = code
+            view.attributedText = NSAttributedString(string: code, attributes: textAttributes)
             if !shouldFollow {
                 // 自由查看：保留主人正在看的位置，内容变长不拽走
                 view.contentOffset = offset
@@ -3777,6 +4332,9 @@ struct DeferredWebPreview: View {
     var url: URL? = nil
     var family: AIFamily? = nil
     var height: CGFloat = 340
+    /// 聊天网页交付卡按线上 `.deliver-frame` 贴边：白底、16pt 圆角、
+    /// 不额外描边；产物页旧样式仍使用磨砂卡片底和玻璃边。
+    var cardChrome: Bool = true
     @State private var active = false
     @State private var budgetID = UUID()
     @State private var waitingBudget = false
@@ -3785,14 +4343,19 @@ struct DeferredWebPreview: View {
         // 占位与网页同框居中：旧版 ZStack 左上对齐，占位图标贴在
         // 左上角、框宽靠内容撑，看着就是没居中/歪的
         ZStack(alignment: .center) {
-            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                .fill(LiquidGlass.solidStrong)
-            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [(family?.primary ?? Color.clear).opacity(0.18),
-                             (family?.secondary ?? Color.clear).opacity(0.07),
-                             Color.clear],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            if cardChrome {
+                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                    .fill(LiquidGlass.solidStrong)
+                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [(family?.primary ?? Color.clear).opacity(0.18),
+                                 (family?.secondary ?? Color.clear).opacity(0.07),
+                                 Color.clear],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            } else {
+                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                    .fill(Color.white)
+            }
             if active {
                 WebView(html: html, url: url, scrollEnabled: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -3824,8 +4387,10 @@ struct DeferredWebPreview: View {
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+            if cardChrome {
+                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                    .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+            }
         }
         .task {
             // 停稳才创建：滑动中任务被取消，网页进程不白建；
