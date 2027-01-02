@@ -39,7 +39,7 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
         case .glm: return "GLM"
         case .grok: return "Grok"
         case .kimi: return "Kimi"
-        case .qwen: return "千问 Qwen"
+        case .qwen: return "Qwen"
         }
     }
 
@@ -198,20 +198,18 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
 
 // MARK: - 主人（用户）气泡：固定彩虹色
 
-/// 主人回复气泡固定使用网页版五色彩虹渐变，不随当前 AI / 回复的 AI 变化。
-/// 色标位置与网页 `.msg.user .bubble` 完全一致；白字 + 紫色投影。
+/// 主人回复气泡固定彩虹渐变，不随当前 AI / 回复的 AI 变化。
+/// 七色横向排满（红橙黄绿蓝靛紫），短气泡也能看到完整彩虹；
+/// 色阶取中明度，配近黑文字在每一色上对比度都 ≥5.9，深浅色模式都可读。
 enum UserBubble {
-    static let gradient = LinearGradient(
-        stops: [
-            .init(color: Color(red: 0xF4 / 255, green: 0x3F / 255, blue: 0x5E / 255), location: 0.00), // #f43f5e
-            .init(color: Color(red: 0xF5 / 255, green: 0x9E / 255, blue: 0x0B / 255), location: 0.26), // #f59e0b
-            .init(color: Color(red: 0x84 / 255, green: 0xCC / 255, blue: 0x16 / 255), location: 0.50), // #84cc16
-            .init(color: Color(red: 0x06 / 255, green: 0xB6 / 255, blue: 0xD4 / 255), location: 0.74), // #06b6d4
-            .init(color: Color(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255), location: 1.00)  // #8b5cf6
-        ],
-        startPoint: UnitPoint(x: 0.02, y: 0.18),
-        endPoint: UnitPoint(x: 0.98, y: 0.82))
-    /// 网页版彩虹气泡使用白色半粗体文字。
+    /// 草图五色高饱和彩虹（#f43f5e→#f59e0b→#84cc16→#06b6d4→#8b5cf6），白字
+    static let rainbow: [Color] = [
+        Color(red: 244/255, green: 63/255, blue: 94/255),
+        Color(red: 245/255, green: 158/255, blue: 11/255),
+        Color(red: 132/255, green: 204/255, blue: 22/255),
+        Color(red: 6/255, green: 182/255, blue: 212/255),
+        Color(red: 139/255, green: 92/255, blue: 246/255),
+    ]
     static let textColor = Color.white
 }
 
@@ -262,12 +260,46 @@ enum ThinkingEffort: String, CaseIterable, Codable, Identifiable {
 
 // MARK: - 每家 API 配置
 
+/// 其它模型（生图/视频/语音合成/语音识别，各自的 API，集合到每家 AI 名下；
+/// 与网页后台 extra.{image,video,tts,asr} 同一份数据）
+struct ExtraModelConfig: Codable, Equatable {
+    var baseUrl: String = ""
+    var apiKey: String = ""
+    var model: String = ""
+    var models: [String] = []
+    var ratio: Double? = nil
+    var ratios: [String: Double]? = nil
+    var ratioGroup: String = ""
+    var ratioGroupDescription: String? = nil
+    var isConfigured: Bool {
+        !baseUrl.trimmingCharacters(in: .whitespaces).isEmpty
+            && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty
+            && !model.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+    func ratio(for model: String) -> Double? {
+        if let r = ratios?[model], r > 0 { return r }
+        if model == self.model, let r = ratio, r > 0 { return r }
+        return nil
+    }
+}
+
+struct ExtraConfigs: Codable, Equatable {
+    var image: ExtraModelConfig? = nil
+    var video: ExtraModelConfig? = nil
+    var tts: ExtraModelConfig? = nil
+    var asr: ExtraModelConfig? = nil
+    var isEmpty: Bool { image == nil && video == nil && tts == nil && asr == nil }
+}
+
 struct ProviderConfig: Codable, Equatable {
     var baseUrl: String = ""
     var apiKey: String = ""
     var model: String = ""
     var ratio: Double? = nil
     var ratioGroup: String = ""
+    /// 中转站分组填写的描述（group_description），直读倍率时一并读回；
+    /// 可选字段，旧本地/云端数据没有就是空，界面不显示不编造
+    var ratioGroupDescription: String? = nil
     /// 中转站实时查询到的每个模型倍率（模型原始 id -> 倍率）；
     /// 打开选模型/检测模型时经后台 api/me/models 实时读取，
     /// 查不到就是 nil/缺项，界面如实显示「倍率 未知」，不编造
@@ -279,6 +311,8 @@ struct ProviderConfig: Codable, Equatable {
     /// 400 拒绝思考参数后记下；可选字段，旧数据没有就是还没标记过）。
     /// 按接口+模型记：同一模型换中转站可能又能调，不一棍子打死。
     var thinkingUnsupportedModels: [String]? = nil
+    /// 其它模型（生图等各自 API）；可选字段，旧数据没有就是没填
+    var extra: ExtraConfigs? = nil
 
     /// 不支持标记的键：接口地址归一化（去 /v1 等后缀、统一大小写）+ 模型名
     static func thinkingSupportKey(baseUrl: String, model: String) -> String {
@@ -317,7 +351,7 @@ struct ProviderConfig: Codable, Equatable {
     var ratioText: String { Self.ratioText(currentRatio) }
     static func ratioText(_ r: Double?) -> String {
         guard let r, r > 0 else { return "" }
-        let s = String(format: "%.4f", r)
+        let s = String(format: "%.2f", r)
             .replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
             .replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
         return s + "×"
@@ -350,9 +384,11 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     /// 旧历史为 nil 表示没记录，气泡标「思考 · 默认（未记录）」——
     /// 可见标注、但不编造实际强度冒充记录。
     var thinkingEffortRecorded: Bool? = nil
-    /// 服务端 `/api/me/chat` 回传的本次真实扣费与扣费后余额。
-    /// 只有经过服务端计费链路的消息才会有；直连自带 Key 时保持 nil。
+    /// 本次回复中转站真实扣费（美元）：回复前后 /v1/usage 累计
+    /// actual_cost 做差，不是 token 估算。旧历史 nil 不显示；
+    /// costRecorded=true 但 actualCost=nil 表示查过但中转站没给，如实未知。
     var actualCost: Double? = nil
+    /// 回复后中转站余额（美元），读不到为 nil
     var balanceAfter: Double? = nil
     var costRecorded: Bool? = nil
     /// App 自己的提示（如未配置提醒），不是哪家 AI 的回复：
@@ -409,15 +445,16 @@ struct Conversation: Identifiable, Codable, Equatable {
     /// 历史列表/标题旁的固定标注头像：命名那家 → 第一句回复那家；
     /// 还没人回复的空对话才用创建时那家；已回复但身份不明时为 nil（通用显示，不猜）。
     var labelFamily: AIFamily? {
+        // 与真实版一致：认最后回复的那家，与点开后切换到的 AI 一致
+        if let lastAssistant { return lastAssistant.resolvedFamily }
         if let titleFamily { return titleFamily }
-        if let firstAssistant { return firstAssistant.resolvedFamily }
         return messages.isEmpty ? family : nil
     }
 
     /// 历史列表固定标注的模型名：第一句回复当时用的模型，不跟最新模型/当前选中走。
     var labelModel: String? {
-        if let firstAssistant {
-            guard let m = firstAssistant.model, !m.isEmpty else { return nil }
+        if let lastAssistant {
+            guard let m = lastAssistant.model, !m.isEmpty else { return nil }
             return m
         }
         return model.isEmpty ? nil : model
@@ -513,12 +550,45 @@ func prettyModelText(_ model: String) -> String {
 /// 模型名显示（美化排版纯文本版；旧的「- 换 .」写法已被草图定版取代）
 func dispModel(_ model: String) -> String { prettyModelText(model) }
 
-/// 搜索匹配：原始 id 与美化名都认（主人按真名搜得到）
+/// 适合做什么：按模型名特征标注，最多 3 个短标签，只写大方向不编参数
+func modelUseTags(_ model: String) -> [String] {
+    let s = model.lowercased()
+    var t: [String] = []
+    func add(_ xs: String...) {
+        for x in xs where !t.contains(x) && t.count < 3 { t.append(x) }
+    }
+    func has(_ xs: String...) -> Bool { xs.contains { s.contains($0) } }
+    if has("image", "imagen", "dall", "flux", "banana", "midjourney") {
+        add("生图改图", "插画海报")
+        if has("2.6", "3.0", "-3-") { add("新版作图") }
+        else if has("2.5") { add("均衡作图") } else { add("经典作图") }
+        return t
+    }
+    if has("codex", "coder", "-code", "code-") { add("编程主力", "工程任务") }
+    if has("thinking", "reason", "deepseek-r", "-r1") { add("深度推理", "复杂问题") }
+    if has("-vl", "vision", "omni") { add("看图识图", "多模态") }
+    if has("flash", "-mini-", "-air", "fast", "lite", "haiku", "nano") || s.hasSuffix("-mini") { add("快速响应", "日常问答") }
+    if has("sonnet") { add("均衡全能", "编程写作") }
+    if has("opus", "fable", "-max", "ultra") { add("旗舰性能", "复杂创作") }
+    if has("128k", "256k", "long", "kimi", "moonshot") { add("长文阅读", "长上下文") }
+    if has("claude") { add("编程写作", "长文处理") }
+    else if has("gpt", "codex") { add("综合推理", "编程") }
+    else if has("gemini") { add("多模态", "长上下文") }
+    else if has("deepseek") { add("编程", "推理") }
+    else if has("glm") { add("中文理解", "编程") }
+    else if has("grok") { add("快速问答", "创意写作") }
+    else if has("qwen") { add("中文写作", "综合问答") }
+    if t.isEmpty { add("综合问答", "日常使用") }
+    return t
+}
+
+/// 搜索匹配：原始 id、美化名与适合标签都认
 func modelMatchesSearch(_ model: String, query: String) -> Bool {
     let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
     if q.isEmpty { return true }
     return model.localizedCaseInsensitiveContains(q)
         || prettyModelText(model).localizedCaseInsensitiveContains(q)
+        || modelUseTags(model).joined(separator: " ").contains(q)
 }
 
 /// 文件大小显示（草图同口径）：B / KB / MB / GB
@@ -537,36 +607,13 @@ func fmtFileSize(_ bytes: Int) -> String {
     return String(format: "%.2f", Double(bytes) / 1024 / 1024 / 1024) + " GB"
 }
 
-/// 回复耗时显示：60 秒内一位小数（如 12.3秒），超过显示分秒（如 1分23秒）
+/// 回复耗时显示（草图芯片口径）：一位小数 + s（如 3.2s），
+/// 超过一分钟显示分秒（如 1分23秒）不丢信息
 func dispDuration(_ seconds: Double) -> String {
     let s = max(0, seconds)
-    if s < 60 { return String(format: "%.1f秒", s) }
+    if s < 60 { return String(format: "%.1fs", s) }
     let total = Int(s.rounded())
     return "\(total / 60)分\(total % 60)秒"
-}
-
-/// 与网页 fmtMoney 一致：最多保留 digits 位小数，去掉末尾 0，
-/// 但金额至少保留两位小数（1 -> $1.00，1.2 -> $1.20）。
-func webMoney(_ value: Double, digits: Int = 6) -> String {
-    let formatter = NumberFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.minimumFractionDigits = 0
-    formatter.maximumFractionDigits = digits
-    formatter.numberStyle = .decimal
-    formatter.usesGroupingSeparator = false
-    var s = formatter.string(from: NSNumber(value: value))
-        ?? String(format: "%.\(digits)f", value)
-    while s.last == "0" { s.removeLast() }
-    if s.hasSuffix(".") {
-        s.removeLast()
-        s += ".00"
-    } else if let dot = s.firstIndex(of: ".") {
-        let fractionCount = s.distance(from: s.index(after: dot), to: s.endIndex)
-        if fractionCount == 1 { s += "0" }
-    } else {
-        s += ".00"
-    }
-    return "$" + s
 }
 
 /// 对话名按第一句话自动精简：去掉寒暄/客套前缀、链接、代码块，整句完整作标题不截断

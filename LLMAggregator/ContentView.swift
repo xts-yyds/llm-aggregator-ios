@@ -15,7 +15,7 @@ import ImageIO
 /// 各弹窗共用同一套边距/圆角/内衬，卡片宽度一律撑满可用宽并居中，
 /// 不再各处写死不同的 padding 导致左右不对齐、看着别扭。
 enum AppLayout {
-    static let pageMargin: CGFloat = 14        // 聊天左右边距（网页 .chat padding:16px 14px）
+    static let pageMargin: CGFloat = 14        // 聊天左右边距（草图 .chat padding 10px 14px 18px）
     static let bubblePaddingH: CGFloat = 15    // 气泡左右内衬（草图 .bubble padding 12px 15px）
     static let bubblePaddingV: CGFloat = 12
     static let cardPadding: CGFloat = 16       // 产物卡内衬
@@ -23,7 +23,7 @@ enum AppLayout {
     static let cardRadius: CGFloat = 24
     static let innerRadius: CGFloat = 18       // 气泡内代码卡
     static let previewRadius: CGFloat = 16     // 预览框
-    static let avatarSize: CGFloat = 36       // 网页 .msg 头像 s36；36+gap8=44 也是 .col 预留宽度
+    static let avatarSize: CGFloat = 36
     static let avatarGap: CGFloat = 8       // 草图 .msg gap 8px
     /// 产物页内容最大宽：手机上撑满边距内宽度，大屏居中不拉散
     static let contentMaxWidth: CGFloat = 560
@@ -125,14 +125,10 @@ struct FamilyAvatar: View {
             }
         }
             .frame(width: size, height: size)
-            .background(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.28), Color.white.opacity(0.05)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing)
-            )
+            .background(family.tint.opacity(0.24))
             .clipShape(Circle())
             .overlay {
-                Circle().strokeBorder(LiquidGlass.edge, lineWidth: 1)
+                Circle().strokeBorder(family.readableTint.opacity(0.45), lineWidth: 1.2)
             }
             .accessibilityHidden(true)
     }
@@ -262,7 +258,7 @@ struct ModelNameView: View {
 // MARK: - 液态玻璃弹窗（sheet 背景 + 自定义对话框，替代旧式系统弹窗）
 // 只用静态材质 + 渐变高光，不加无限动画/大半径模糊，避免重蹈掉帧。
 
-/// 液态玻璃底色（深浅色自适应）：regularMaterial 磨砂打底，之上压一层
+/// 液态玻璃底色（深浅色自适应）：草图 panel 半透明底，之上压一层
 /// 够实的底色——磨砂质感看得见，文字对比度也稳，浅色近白、深色近黑灰。
 enum LiquidGlass {
     /// 承载文字的玻璃底（栏/弹窗/胶囊）：压在磨砂上 0.62~0.66，透出氛围色（草图材质对比：旧版太实、像纯白卡）
@@ -283,15 +279,76 @@ enum LiquidGlass {
             ? UIColor(white: 1, alpha: 0.10)
             : UIColor(white: 0, alpha: 0.05)
     })
+    /// 草图 --panel：抽屉/底窗/确认卡/toast 共用同一块玻璃，
+    /// 不再各弹窗各写一档透明度（主人反馈弹窗还是旧组件感）
+    static let panel = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 24/255, green: 26/255, blue: 44/255, alpha: 0.72)
+            : UIColor(white: 1, alpha: 0.78)
+    })
+    /// 草图 --bubble：所有 AI 气泡完全同底，不叠回复者家族色；
+    /// 家族色只留在头像/名字/思考胶囊，气泡背景处处一致
+    static let bubble = Color(UIColor { traits in
+        // 比草图 --bubble 略实：草图只有几条演示消息，真实长对话
+        // 气泡压在氛围光团/立绘不同位置上，.72/.08 会让每条
+        // 背景深浅不一（主人反馈不一致）；统一加实后八家、
+        // 上下位置、切换氛围色都不再改变气泡底色，文字也更清
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.08)
+            : UIColor(white: 1, alpha: 0.72)
+    })
+    /// 草图 --panel2 / --input
+    /// 历史抽屉单独一档（定版透出背景）：深 .40 / 浅 .44
+    static let drawer = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 24/255, green: 26/255, blue: 44/255, alpha: 0.40)
+            : UIColor(white: 1, alpha: 0.44)
+    })
+    static let panel2 = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.07)
+            : UIColor(red: 20/255, green: 22/255, blue: 50/255, alpha: 0.05)
+    })
+    static let input = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.09)
+            : UIColor(white: 1, alpha: 0.80)
+    })
+    /// 草图 --glass：筛选 chip 未选中底
+    static let glass = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.09)
+            : UIColor(white: 1, alpha: 0.55)
+    })
+    /// 草图 --glass-brd
+    static let glassBorder = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.16)
+            : UIColor(red: 30/255, green: 32/255, blue: 70/255, alpha: 0.12)
+    })
     /// 玻璃描边基色：浅色用淡黑、深色用淡白（纯白描边在浅色下看不见）
     static let edge = Color(UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(white: 1, alpha: 0.22)
             : UIColor(white: 0, alpha: 0.10)
     })
+    /// 顶部小字（原名/未选模型/头像条英文名）：深色下主人说看不清——
+    /// secondary 灰压在氛围光团上糊，深色提亮到近白 .88 并配 semibold，
+    /// 浅色保持 secondary 不动（与草图 body:not(.light) 顶部同数值）
+    static let topSub = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 244/255, green: 244/255, blue: 250/255, alpha: 0.88)
+            : UIColor.secondaryLabel
+    })
+    /// 顶部思考程度文字：深色纯白，浅色 primary .82
+    static let topStrength = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white
+            : UIColor.label.withAlphaComponent(0.82)
+    })
 }
 
-/// 液态玻璃面：regularMaterial 磨砂 + 够实的底色 + 家族色氛围渐变 +
+/// 液态玻璃面：草图 panel 底色 + 家族色氛围渐变 +
 /// 顶部镜面高光。family 为 nil 时是中性玻璃。只作背景层，
 /// 文字永远压在够实的底色之上，高对比看得清。
 struct LiquidGlassSurface: View {
@@ -301,20 +358,12 @@ struct LiquidGlassSurface: View {
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         ZStack {
-            shape.fill(.regularMaterial)
-            shape.fill(strong ? LiquidGlass.solidStrong : LiquidGlass.solid)
-            // 家族色氛围 + 镜面高光合并成一层渐变填充（旧版两层
-            // 全幅渐变叠加，每张卡滚动时多合成一遍；视觉不变）
+            shape.fill(strong ? LiquidGlass.panel : LiquidGlass.solid)
+            // 草图卡片只有 panel 底 + 顶部 inset 高光，不叠家族色；
+            // 旧版每张卡按家族染色，背景处处不一致且多一层合成
             shape.fill(LinearGradient(
-                stops: [
-                    .init(color: Color.white.opacity(0.42), location: 0),
-                    .init(color: (family?.primary ?? Color.clear).opacity(0.22),
-                          location: 0.35),
-                    .init(color: (family?.secondary ?? Color.clear).opacity(0.08),
-                          location: 0.7),
-                    .init(color: Color.clear, location: 1),
-                ],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
+                colors: [Color.white.opacity(0.28), Color.clear],
+                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.14)))
         }
     }
 }
@@ -377,19 +426,22 @@ struct AmbientBackground: View, Equatable {
                 colors: [family.secondary.opacity(colorScheme == .dark ? 0.26 : 0.16),
                          Color.clear],
                 center: .bottomTrailing, startRadius: 0, endRadius: 460)
-            // 网页 .bg-char：宽 230、right:-38、bottom:118、透明度 0.16。
-            // 只保留这一层全身立绘；外层不要再叠加第二张。
+            // 背景氛围立绘保留全身（大肥鱼用全身素材，不用大头头像）：
+            // 右下角淡显，静态图层不参与滚动重绘
             Image(family.backgroundAssetName)
                 .resizable()
                 .scaledToFit()
-                .frame(width: 230)
-                .opacity(0.16)
+                .frame(height: 340)
+                .opacity(colorScheme == .dark ? 0.16 : 0.13)
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .bottomTrailing)
-                .offset(x: 38, y: -118)
+                .offset(x: 36, y: 24)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+        // 氛围底是静态图：栅格化一次缓存，滚动时不再每帧
+        // 合成三层全屏渐变 + 立绘（掉帧代码项，画面不变）
+        .drawingGroup()
         .ignoresSafeArea()
     }
 }
@@ -409,7 +461,7 @@ struct LiquidGlassDialog<Content: View, Actions: View>: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.28)
+            Color(red: 4/255, green: 5/255, blue: 14/255).opacity(0.5)
                 .ignoresSafeArea()
                 .onTapGesture { onDismiss() }
             VStack(spacing: 16) {
@@ -445,28 +497,15 @@ struct LiquidGlassDialog<Content: View, Actions: View>: View {
             .background {
                 ZStack {
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(LiquidGlass.solidStrong)
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [family.primary.opacity(0.14),
-                                 family.secondary.opacity(0.06),
-                                 Color.clear],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                RoundedRectangle(cornerRadius: 28, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color.white.opacity(0.22), Color.clear],
-                        startPoint: .top, endPoint: .center))
+                    .fill(LiquidGlass.panel)
                 }
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 28, style: .continuous)
                     .strokeBorder(
-                        LinearGradient(colors: [Color.white.opacity(0.60),
-                                                Color.white.opacity(0.12)],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 1)
+                        LiquidGlass.glassBorder, lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.30), radius: 24, y: 12)
+            .shadow(color: .black.opacity(0.38), radius: 30, y: 14)
             .padding(.horizontal, 22)
             .offset(y: verticalOffset)
         }
@@ -578,26 +617,85 @@ struct LiquidGlassToast: View {
             .frame(maxWidth: 340)
             .background {
                 let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-                shape.fill(.regularMaterial)
-                shape.fill(LiquidGlass.solidStrong)
-                if let family {
-                    shape.fill(LinearGradient(
-                        colors: [family.primary.opacity(0.20),
-                                 family.secondary.opacity(0.08),
-                                 Color.clear],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
+                shape.fill(LiquidGlass.panel)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(LiquidGlass.edge, lineWidth: 0.9)
+                    .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+            .shadow(color: .black.opacity(0.40), radius: 26, y: 12)
             .accessibilityLabel(text)
     }
 }
 
 /// 顶栏圆形玻璃图标按钮（历史/新对话/设置）
+
+// MARK: - 自绘控件（不用系统 ProgressView/Slider 等原生组件观感）
+struct GlassSpinner: View {
+    var size: CGFloat = 18
+    var color: Color = .primary
+    @State private var spin = false
+    var body: some View {
+        Circle()
+            .trim(from: 0.08, to: 0.82)
+            .stroke(color.opacity(0.85), style: StrokeStyle(lineWidth: max(2, size/8), lineCap: .round))
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(spin ? 360 : 0))
+            .animation(.linear(duration: 0.85).repeatForever(autoreverses: false), value: spin)
+            .onAppear { spin = true }
+            .accessibilityLabel("加载中")
+    }
+}
+struct GlassTypingDots: View {
+    var color: Color = .primary
+    @State private var phase = false
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().fill(color.opacity(0.75)).frame(width: 7, height: 7)
+                    .offset(y: phase ? -4 : 2)
+                    .animation(.easeInOut(duration: 0.45).repeatForever().delay(Double(i)*0.14), value: phase)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Capsule().fill(LiquidGlass.solidMuted))
+        .overlay(Capsule().strokeBorder(LiquidGlass.edge, lineWidth: 0.7))
+        .onAppear { phase = true }
+    }
+}
+struct GlassScrubber: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var tint: Color = .white
+    var onEditing: (Bool) -> Void = { _ in }
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let frac = range.upperBound > range.lowerBound
+                ? min(max((value - range.lowerBound) / (range.upperBound - range.lowerBound), 0), 1) : 0
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.28)).frame(height: 5)
+                Capsule().fill(LinearGradient(colors: [tint, Color.white.opacity(0.9)], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(5, w * frac), height: 5)
+                Circle().fill(Color.white)
+                    .frame(width: 16, height: 16)
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                    .offset(x: min(max(w * frac - 8, 0), w - 16))
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    onEditing(true)
+                    let f = min(max(g.location.x / w, 0), 1)
+                    value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                }
+                .onEnded { _ in onEditing(false) })
+        }
+        .frame(height: 28)
+    }
+}
+
 struct LiquidGlassIconButton: View {
     let systemImage: String
     let family: AIFamily
@@ -606,10 +704,10 @@ struct LiquidGlassIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .semibold))
+                .font(.body.weight(.semibold))
                 .foregroundStyle(family.readableTint)
                 .frame(width: 38, height: 38)
-                .background { Circle().fill(LiquidGlass.solid) }
+                .background { Circle().fill(LiquidGlass.glass) }
                 .overlay {
                     Circle().strokeBorder(
                         LinearGradient(colors: [Color.white.opacity(0.55),
@@ -636,8 +734,8 @@ struct GradientGearButton: View {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { action() }
         } label: {
-            Image(systemName: "gearshape.fill")
-                .font(.system(size: 20, weight: .semibold))
+            Image(systemName: "gearshape")
+                .font(.system(size: 23, weight: .semibold))
                 .foregroundStyle(LinearGradient(
                     colors: [family.primary, family.secondary],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -645,7 +743,7 @@ struct GradientGearButton: View {
                 .shadow(color: family.primary.opacity(0.45), radius: 4, y: 2)
                 .frame(width: 38, height: 38)
                 .background {
-                    Circle().fill(LiquidGlass.solid)
+                    Circle().fill(LiquidGlass.glass)
                     Circle().fill(LinearGradient(
                         colors: [family.primary.opacity(0.26), Color.clear],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -672,8 +770,10 @@ struct GradientGearButton: View {
 /// 草图 scrim：rgba(4,5,14,.5)，点按关闭最上层
 struct SketchScrim: View {
     let onTap: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
     var body: some View {
-        Color(red: 4/255, green: 5/255, blue: 14/255).opacity(0.5)
+        Color(red: 4/255, green: 5/255, blue: 14/255)
+            .opacity(colorScheme == .dark ? 0.5 : 0.24)
             .ignoresSafeArea(.container)
             .onTapGesture { onTap() }
             .transition(.opacity)
@@ -684,6 +784,8 @@ struct SketchScrim: View {
 /// 草图 .page-head：左返回圆钮 + 居中标题 + 右侧等宽占位，玻璃底
 struct SketchPageHeader: View {
     let title: String
+    /// 标题同排小字后缀（草图全部产物「· N 件」15px 次色）
+    var titleSuffix: String? = nil
     var subtitle: String? = nil
     let family: AIFamily
     /// 草图 page-head padding-top 52（含状态栏）；底部窗内推入时传小值
@@ -694,10 +796,18 @@ struct SketchPageHeader: View {
             LiquidGlassIconButton(systemImage: "chevron.left", family: family,
                                   label: "返回") { onBack() }
             VStack(spacing: 1) {
-                Text(title)
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let titleSuffix, !titleSuffix.isEmpty {
+                        Text(titleSuffix)
+                            .font(.system(size: 15))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.app(.caption))
@@ -712,13 +822,14 @@ struct SketchPageHeader: View {
         .padding(.top, topPadding)
         .padding(.bottom, 12)
         .background {
-            Rectangle().fill(.regularMaterial)
-            Rectangle().fill(LiquidGlass.solid.opacity(0.72))
-            LinearGradient(colors: [family.primary.opacity(0.16), Color.clear],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Rectangle().fill(Color(UIColor { traits in
+                traits.userInterfaceStyle == .dark
+                    ? UIColor(red: 11/255, green: 13/255, blue: 26/255, alpha: 0.86)
+                    : UIColor(red: 238/255, green: 240/255, blue: 251/255, alpha: 0.86)
+            }))
         }
         .overlay(alignment: .bottom) {
-            Rectangle().fill(LiquidGlass.edge).frame(height: 0.7)
+            Rectangle().fill(LiquidGlass.glassBorder).frame(height: 1)
         }
         .shadow(color: Color.black.opacity(0.16), radius: 14, y: 6)
     }
@@ -746,33 +857,36 @@ struct SketchBottomSheet<Content: View>: View {
     var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
-                // sheet-handle：58x6 渐变抓手（自适应家族色，中间为两色自然混合，
-                // 不再插入白色，避免中间发白发灰）
+                // sheet-handle：58x6 抓手（自适应家族色但低饱和：家族色压低不透明度
+                // 再罩一层中性灰，中间两色自然混合、不插白色、不发彩色辉光）
                 Capsule()
                     .fill(LinearGradient(
                         stops: [
-                            .init(color: family.primary.opacity(0.72), location: 0),
-                            .init(color: family.primary, location: 0.34),
-                            .init(color: family.secondary, location: 0.66),
-                            .init(color: family.secondary.opacity(0.72), location: 1),
+                            .init(color: family.primary.opacity(0.40), location: 0),
+                            .init(color: family.primary.opacity(0.55), location: 0.34),
+                            .init(color: family.secondary.opacity(0.55), location: 0.66),
+                            .init(color: family.secondary.opacity(0.40), location: 1),
                         ],
                         startPoint: .leading, endPoint: .trailing))
                     .overlay {
                         Capsule().fill(LinearGradient(
-                            colors: [Color.white.opacity(0.38), Color.clear],
+                            colors: [Color.white.opacity(0.18), Color.clear],
                             startPoint: .top, endPoint: .bottom))
                     }
+                    .overlay { Capsule().fill(Color(red: 0.55, green: 0.58, blue: 0.65).opacity(0.42)) }
                     .frame(width: 58, height: 6)
-                    .shadow(color: family.primary.opacity(0.55), radius: 7, y: 2)
+                    .shadow(color: Color.black.opacity(0.14), radius: 3, y: 1)
                     .padding(.top, 13)
                     .padding(.bottom, 5)
                     .frame(maxWidth: .infinity)
+                    .frame(height: 34)
                     .contentShape(Rectangle())
                     .gesture(
                         DragGesture(minimumDistance: 4)
                             .onChanged { dragOffset = max(0, $0.translation.height) }
                             .onEnded { value in
-                                if value.translation.height > 90 {
+                                if value.translation.height > 90
+                                    || value.predictedEndTranslation.height > 260 {
                                     onClose()
                                 }
                                 withAnimation(.spring(response: 0.32,
@@ -790,40 +904,63 @@ struct SketchBottomSheet<Content: View>: View {
                     topLeadingRadius: 30, bottomLeadingRadius: 0,
                     bottomTrailingRadius: 0, topTrailingRadius: 30,
                     style: .continuous)
-                shape.fill(.regularMaterial)
-                shape.fill(LiquidGlass.solid)
-                // sheet-glow：顶部家族色径向光晕
+                shape.fill(.ultraThinMaterial)
+                shape.fill(LiquidGlass.panel)
+                // sheet-glow：只在顶部 150pt 的家族色光晕，
+                // 不再整张窗铺家族渐变（草图 .sheet-glow）
                 shape.fill(RadialGradient(
-                    colors: [family.primary.opacity(0.38), Color.clear],
-                    center: .top, startRadius: 0, endRadius: 340))
-                shape.fill(LinearGradient(
-                    colors: [family.secondary.opacity(0.10), Color.clear],
-                    startPoint: .topTrailing, endPoint: .bottomLeading))
+                    colors: [family.primary.opacity(0.34), Color.clear],
+                    center: UnitPoint(x: 0.5, y: -0.08),
+                    startRadius: 0, endRadius: 300))
             }
             .overlay {
                 UnevenRoundedRectangle(
                     topLeadingRadius: 30, bottomLeadingRadius: 0,
                     bottomTrailingRadius: 0, topTrailingRadius: 30,
                     style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.65),
-                                     family.readableTint.opacity(0.40),
-                                     LiquidGlass.edge],
-                            startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 0.9)
+                    .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
             }
             .clipShape(UnevenRoundedRectangle(
                 topLeadingRadius: 30, bottomLeadingRadius: 0,
                 bottomTrailingRadius: 0, topTrailingRadius: 30,
                 style: .continuous))
-            .shadow(color: Color.black.opacity(0.42), radius: 34, y: -14)
+            .shadow(color: Color.black.opacity(0.45), radius: 38, y: -18)
             .offset(y: dragOffset)
             .frame(maxWidth: .infinity, maxHeight: .infinity,
                    alignment: .bottom)
         }
         .ignoresSafeArea(.container, edges: [.bottom])
         .transition(.move(edge: .bottom))
+    }
+}
+
+/// 草图 .viewer：全屏查看淡入 + scale 1.04→1（.32s），
+/// 不用系统 fullScreenCover 的上滑旧组件动画。底层仍借
+/// fullScreenCover 承载（气泡在滚动列表里，纯 overlay 会被
+/// 列表裁切），但系统动画关掉、只跑草图 viewer 动画。
+struct SketchViewerModifier<Viewer: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    @ViewBuilder let viewer: () -> Viewer
+    @State private var shown = false
+    func body(content: Content) -> some View {
+        content
+            .transaction { $0.disablesAnimations = true }
+            .fullScreenCover(isPresented: $isPresented) {
+            viewer()
+                .opacity(shown ? 1 : 0)
+                .scaleEffect(shown ? 1 : 1.04)
+                .onAppear {
+                    shown = false
+                    withAnimation(.easeOut(duration: 0.32)) { shown = true }
+                }
+                .onDisappear { shown = false }
+        }
+    }
+}
+extension View {
+    func sketchViewer<Viewer: View>(isPresented: Binding<Bool>,
+                                    @ViewBuilder viewer: @escaping () -> Viewer) -> some View {
+        modifier(SketchViewerModifier(isPresented: isPresented, viewer: viewer))
     }
 }
 
@@ -841,10 +978,10 @@ struct SketchSeg: View {
                     withAnimation(.easeInOut(duration: 0.2)) { onSelect(index) }
                 } label: {
                     Text(title)
-                        .font(.app(.subheadline, weight: .semibold))
-                        .foregroundStyle(selected ? family.onTint : Color.secondary)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(selected ? Color.white : Color.secondary)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 40)
+                        .frame(height: 38)
                         .background {
                             if selected {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -868,9 +1005,7 @@ struct SketchSeg: View {
         .padding(4)
         .background {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.regularMaterial)
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(LiquidGlass.solidMuted)
+                .fill(LiquidGlass.panel2)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -953,7 +1088,6 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-        NavigationStack {
             ZStack {
                 AmbientBackground(family: store.selectedFamily).equatable()
                 VStack(spacing: 0) {
@@ -977,23 +1111,21 @@ struct ContentView: View {
                         .equatable()
                     }
                     messageList
-                    // 网页是 chat 独立滚动 + composer 正常占位的 flex 列，
-                    // 不是悬浮在滚动内容上的 inset；否则消息会从输入栏外沿
-                    // 和底部安全区缝隙里透出来（主人真机截图反馈的层叠问题）。
-                    ComposerView(family: store.selectedFamily,
-                                 isSending: store.isSending,
-                                 toast: toast,
-                                 focus: $composerFocused,
-                                 onSend: { store.send($0) },
-                                 onStop: { store.stopGenerating() },
-                                 onAttach: { showToast("附件面板将在下一步对齐") })
-                        .equatable()
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ComposerView(family: store.selectedFamily,
+                             isSending: store.isSending,
+                             toast: toast,
+                             focus: $composerFocused,
+                             onSend: { store.send($0) },
+                             onStop: { store.stopGenerating() },
+                             onAttach: { showToast("附件功能还没接，先直接发文字或说画一张图") },
+                             prefill: store.composerPrefill,
+                             onPrefillConsumed: { store.composerPrefill = "" })
+                    .equatable()
+            }
             .tint(store.selectedFamily.readableTint)
-        }
         // 草图控件形态（主人 2027-01-02 反馈：功能一样但界面与草图
         // 完全不一样、历史不该是半全屏）：系统 .sheet 全部去掉，
         // 历史=左侧抽屉小窗、设置/全部产物=右侧滑入全屏页、
@@ -1041,11 +1173,9 @@ struct ContentView: View {
                 .zIndex(50)
             SketchBottomSheet(family: family,
                               onClose: { providerEditFamily = nil }) {
-                NavigationStack {
-                    ProviderEditView(family: family, isSheet: true,
-                                     onClose: { providerEditFamily = nil })
-                }
-                .tint(family.readableTint)
+                ProviderEditView(family: family, isSheet: true,
+                                 onClose: { providerEditFamily = nil })
+                    .tint(family.readableTint)
             }
             .zIndex(51)
         }
@@ -1075,6 +1205,7 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { store.syncOnForeground() }
         }
+        .scrollIndicators(.hidden)
         .preferredColorScheme(appearanceMode == "dark" ? .dark
                               : appearanceMode == "light" ? .light : nil)
     }
@@ -1098,16 +1229,18 @@ struct ContentView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
-                        Text(store.selectedFamily.originalName)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
+                        if store.selectedFamily.nickname.count < 5,
+                           store.currentModel.count <= 22 {
+                            Text(store.selectedFamily.originalName)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(LiquidGlass.topSub)
+                                .lineLimit(1)
+                        }
                     }
                     if store.currentModel.isEmpty {
                         Text("未选模型")
                             .font(.app(.caption))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(LiquidGlass.topSub)
                             .lineLimit(1)
                     } else {
                         ModelNameView(model: store.currentModel,
@@ -1118,26 +1251,29 @@ struct ContentView: View {
                 VStack(alignment: .center, spacing: 3) {
                     RatioBadge(ratio: store.currentConfig.currentRatio,
                                compact: true)
+                    // 思考程度:主人说看不清——字加大、颜色从 secondary
+                    // 改接近正文的 primary 82%,再垫玻璃小胶囊底,
+                    // 浅色/深色胶囊上都读得清(与草图 .mc-strength 同数值)
                     HStack(spacing: 2) {
-                        Text("思考")
-                            .foregroundStyle(.primary.opacity(0.82))
-                        Text(store.currentThinkingEffort?.label ?? "默认")
-                            .fontWeight(.heavy)
+                        Text("思考 ")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(LiquidGlass.topStrength)
+                        + Text(store.currentThinkingEffort?.label ?? "默认")
+                            .font(.system(size: 11.5, weight: .heavy))
                             .foregroundStyle(store.selectedFamily.readableTint)
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 8, weight: .bold))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(LiquidGlass.topStrength)
                     }
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
-                    .background {
-                        Capsule().fill(Color(UIColor { traits in
-                            traits.userInterfaceStyle == .dark
-                                ? UIColor.white.withAlphaComponent(0.16)
-                                : UIColor(white: 0, alpha: 0.09)
-                        }))
-                    }
+                    .background(Capsule().fill(Color(UIColor { traits in
+                        traits.userInterfaceStyle == .dark
+                            ? UIColor(white: 1, alpha: 0.16)
+                            : UIColor(white: 0, alpha: 0.06)
+                    })))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 }
                 .layoutPriority(1)
             }
@@ -1148,14 +1284,20 @@ struct ContentView: View {
             .frame(height: 52)
             .background {
                 let shape = RoundedRectangle(cornerRadius: 27, style: .continuous)
-                shape.fill(.regularMaterial)
+                // 深色下垫一层深底稳住背景，顶部文字不被氛围光冲淡
+                // （草图 body:not(.light) .model-capsule 同做法；浅色透明无影响）
+                shape.fill(Color(UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor(red: 10/255, green: 12/255, blue: 28/255, alpha: 0.55)
+                        : UIColor.clear
+                }))
                 shape.fill(LinearGradient(
                     colors: [store.selectedFamily.primary.opacity(0.30),
                              LiquidGlass.solid.opacity(0.55),
                              store.selectedFamily.secondary.opacity(0.16)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
-            .shadow(color: Color.black.opacity(0.26), radius: 22, y: 10)
+            .shadow(color: Color.black.opacity(0.26), radius: 16, y: 7)
             .shadow(color: store.selectedFamily.primary.opacity(0.22),
                     radius: 7, y: 2)
             .contentShape(RoundedRectangle(cornerRadius: 27, style: .continuous))
@@ -1304,8 +1446,6 @@ struct ContentView: View {
                         .frame(height: 38)
                         .background {
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .fill(.regularMaterial)
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(LiquidGlass.solidStrong)
                             RoundedRectangle(cornerRadius: 20, style: .continuous)
                                 .fill(LinearGradient(
@@ -1381,8 +1521,8 @@ struct ContentView: View {
                 // 或距上次纠偏超过 150ms 才补滚一次。
                 guard store.isSending, followBottom else { return }
                 let now = Date()
-                if newCount - lastFollowScrollCount >= 600
-                    || now.timeIntervalSince(lastFollowScrollAt) > 0.15 {
+                if newCount - lastFollowScrollCount >= 2400
+                    || now.timeIntervalSince(lastFollowScrollAt) > 0.45 {
                     lastFollowScrollCount = newCount
                     lastFollowScrollAt = now
                     scrollToBottom(proxy, animated: false)
@@ -1441,32 +1581,27 @@ struct ContentView: View {
     /// 不设 lineLimit(1)，文字可换行，胶囊优先占宽、两侧横线先让位，
     /// 手机窄屏/大字体下胶囊变宽或换行也把全文显示完。
     private func handoverDivider(_ family: AIFamily, pending: Bool) -> some View {
+        // 草图：居中单胶囊，文案「下一句由 外号 原名 接手」，无头像无横线
         let text = pending
-            ? "下一句由\(family.nickname)接手回复"
-            : "\(family.nickname)接手回复"
-        return HStack(spacing: 10) {
-            Rectangle().fill(family.readableTint.opacity(0.35))
-                .frame(minWidth: 8, maxWidth: .infinity)
-                .frame(height: 0.5)
-            HStack(spacing: 6) {
-                FamilyAvatar(family: family, size: 20)
-                Text(text)
-                    .font(.app(.footnote, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
+            ? "下一句由 \(family.nickname) \(family.originalName) 接手"
+            : "\(family.nickname) \(family.originalName) 接手"
+        return Text(text)
+            .font(.system(size: 12.5))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(LiquidGlass.panel)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .liquidGlass(family: family, cornerRadius: 999, strong: true)
-            .layoutPriority(2)
-            Rectangle().fill(family.readableTint.opacity(0.35))
-                .frame(minWidth: 8, maxWidth: .infinity)
-                .frame(height: 0.5)
-        }
-        .frame(maxWidth: .infinity)
-        .accessibilityLabel(text)
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+            .accessibilityLabel(text)
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -1489,7 +1624,7 @@ struct ContentView: View {
             Text(store.selectedFamily.tagline)
                 .font(.app(.subheadline))
                 .foregroundStyle(.secondary)
-            if !store.canChat {
+            if !store.isConfigured {
                 LiquidGlassPrimaryButton(title: "去设置 API",
                                          family: store.selectedFamily) {
                     showSettings = true
@@ -1509,10 +1644,9 @@ struct ContentView: View {
     private var typingRow: some View {
         HStack(alignment: .top, spacing: 10) {
             // 生成中头像冻结为这条消息当时的 AI，中途切换不换脸
-            MessageFamilyAvatar(family: messages.last?.resolvedFamily, size: AppLayout.avatarSize)
-            ProgressView()
-                .controlSize(.small)
-                .padding(.top, 6)
+            MessageFamilyAvatar(family: messages.last?.resolvedFamily, size: 36)
+            GlassTypingDots(color: (messages.last?.resolvedFamily)?.readableTint ?? .primary)
+                .padding(.top, 2)
             Spacer()
         }
     }
@@ -1560,6 +1694,7 @@ struct FamilyStripView: View, Equatable {
 
     private func familyChip(_ family: AIFamily) -> some View {
         let selected = family == selectedFamily
+        let configured = configuredFamilies.contains(family)
         // 短按切换 / 长按只弹填写页：两个手势互斥（exclusively），
         // 长按一旦成立点按就被取消，松手不会补触发切换；以前是
         // Button + simultaneousGesture 长按并行触发，靠时间戳吞点按，
@@ -1572,20 +1707,15 @@ struct FamilyStripView: View, Equatable {
                 Text(family.nickname)
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                // 网页最新样式：已配置家族在昵称后显示 6pt 绿点，
-                // 不是头像角标（.ai-cell.configured .nick::after）。
-                if configuredFamilies.contains(family) {
-                    Circle()
-                        .fill(Color(red: 0x34 / 255, green: 0xD3 / 255, blue: 0x99 / 255))
-                        .frame(width: 6, height: 6)
-                        .offset(y: 1)
+                if configured {
+                    Circle().fill(.green).frame(width: 6, height: 6)
                 }
             }
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
             Text(family.originalName)
-                .font(.system(size: 8.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(LiquidGlass.topSub)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
         }
@@ -1607,7 +1737,7 @@ struct FamilyStripView: View, Equatable {
             }
         .contentShape(Rectangle())
         .gesture(
-            LongPressGesture(minimumDuration: 0.45, maximumDistance: 12)
+            LongPressGesture(minimumDuration: 0.48, maximumDistance: 12)
                 .onEnded { _ in onLongPress(family) }
                 .exclusively(before: TapGesture().onEnded { onSelect(family) }))
         .accessibilityLabel("\(family.nickname) \(family.originalName)")
@@ -1624,6 +1754,7 @@ struct FamilyStripView: View, Equatable {
 struct ComposerView: View, Equatable {
     static func == (a: ComposerView, b: ComposerView) -> Bool {
         a.family == b.family && a.isSending == b.isSending && a.toast == b.toast
+            && a.prefill == b.prefill
     }
     let family: AIFamily
     let isSending: Bool
@@ -1631,31 +1762,30 @@ struct ComposerView: View, Equatable {
     var focus: FocusState<Bool>.Binding
     let onSend: (String) -> Void
     let onStop: () -> Void
-    let onAttach: () -> Void
+    var onAttach: () -> Void = {}
+    var prefill: String = ""
+    var onPrefillConsumed: () -> Void = {}
     @State private var draft = ""
 
     var body: some View {
         // 草图 composer-wrap padding 6/12/10；toast 在顶部居中（见 ContentView）
         HStack(alignment: .bottom, spacing: 8) {
-                Button(action: onAttach) {
+                Button {
+                    onAttach()
+                } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.primary.opacity(0.78))
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .frame(width: 42, height: 42)
-                        .background {
-                            Circle().fill(Color(UIColor { traits in
-                                traits.userInterfaceStyle == .dark
-                                    ? UIColor.white.withAlphaComponent(0.07)
-                                    : UIColor(white: 0, alpha: 0.05)
-                            }))
-                        }
-                        .overlay { Circle().strokeBorder(LiquidGlass.edge, lineWidth: 1) }
+                        .background { Circle().fill(LiquidGlass.glass) }
+                        .overlay { Circle().strokeBorder(LiquidGlass.glassBorder, lineWidth: 1) }
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("添加附件")
+                .accessibilityLabel("附件")
                 TextField("给\(family.nickname)发消息…", text: $draft, axis: .vertical)
                     .font(.system(size: 16.5))
-                    .lineLimit(1...6)
+                    .lineLimit(1...5)
                     .focused(focus)
                     .padding(.horizontal, 4)
                     .padding(.vertical, 9)
@@ -1688,21 +1818,18 @@ struct ComposerView: View, Equatable {
                     Button(action: sendDraft) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 21, weight: .bold))
-                            .foregroundStyle(canSend ? family.onTint : Color.secondary)
+                            .foregroundStyle(family.onTint)
                             .frame(width: 46, height: 46)
                             .background {
-                                if canSend {
-                                    Circle().fill(LinearGradient(
-                                        colors: [family.primary,
-                                                 family.secondary],
-                                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                                    Circle().fill(LinearGradient(
-                                        colors: [Color.white.opacity(0.28), Color.clear],
-                                        startPoint: .top, endPoint: .center))
-                                } else {
-                                    Circle().fill(LiquidGlass.solidMuted)
-                                }
+                                Circle().fill(LinearGradient(
+                                    colors: [family.primary,
+                                             family.secondary],
+                                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                                Circle().fill(LinearGradient(
+                                    colors: [Color.white.opacity(0.28), Color.clear],
+                                    startPoint: .top, endPoint: .center))
                             }
+                            .opacity(canSend ? 1 : 0.45)
                             .overlay { Circle().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8) }
                             .shadow(color: canSend
                                     ? family.primary.opacity(0.30) : .clear,
@@ -1714,10 +1841,17 @@ struct ComposerView: View, Equatable {
                 }
             }
             .padding(7)
-            .liquidGlass(family: nil, cornerRadius: 28)
+            .liquidGlass(family: family, cornerRadius: 28)
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 10)
+        .onChange(of: prefill) { _, value in
+            if !value.isEmpty {
+                draft = value
+                focus.wrappedValue = true
+                onPrefillConsumed()
+            }
+        }
     }
 
     private var canSend: Bool {
@@ -1775,7 +1909,7 @@ struct MessageRow: View, Equatable {
         if message.role == .user {
             HStack(alignment: .bottom, spacing: 8) {
                 Spacer(minLength: 44)
-                VStack(alignment: .trailing, spacing: 8) {
+                VStack(alignment: .trailing, spacing: 8) { // 与网页版一致:名字行到气泡恒定 8,消息间恒定 16
                     // 主人气泡上方写名字，与 AI 气泡上方外号行对齐
                     // （主人 2027-01-02 反馈：我的气泡上面没写名字）
                     Text("主人")
@@ -1786,9 +1920,8 @@ struct MessageRow: View, Equatable {
                     Text(message.content)
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(UserBubble.textColor)
-                    .lineSpacing(7)
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .padding(.horizontal, 15)
                     .padding(.vertical, 12)
                     .background {
@@ -1797,53 +1930,94 @@ struct MessageRow: View, Equatable {
                             topLeadingRadius: 20, bottomLeadingRadius: 20,
                             bottomTrailingRadius: 20, topTrailingRadius: 7,
                             style: .continuous)
-                        shape.fill(UserBubble.gradient)
-                        // 对应网页 inset 顶部高光；只压很薄一层，不把彩虹洗白。
                         shape.fill(LinearGradient(
-                            colors: [Color.white.opacity(0.18), Color.clear],
-                            startPoint: .top, endPoint: .center))
+                            colors: UserBubble.rainbow,
+                            startPoint: .leading, endPoint: .trailing))
+                        shape.fill(LinearGradient(
+                            colors: [Color.white.opacity(0.30),
+                                     Color.white.opacity(0.06),
+                                     Color.clear],
+                            startPoint: .top, endPoint: .bottom))
                     }
-                    .shadow(color: Color(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255).opacity(0.35),
-                            radius: 14, y: 6)
+                    .shadow(color: Color.purple.opacity(0.35), radius: 14, y: 6)
                 }
             }
         } else {
             HStack(alignment: .top, spacing: AppLayout.avatarGap) {
                 MessageFamilyAvatar(family: family, size: AppLayout.avatarSize)
                     .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 8) {
-                    // 网页 .msg-head：外号 + 原名 + 模型 chip + 思考渐变 chip + 耗时 chip，
-                    // 放不下时整颗换行，不压缩模型名。
+                VStack(alignment: .leading, spacing: 8) { // 同上:恒定 8,不随名字行内容变
+                    // 气泡信息一排放不下就两排完整显示,不硬挤裁断:
+                    // ViewThatFits 先试一排,放不下自动两排
+                    // (第一排外号+思考+模型,第二排耗时+扣费)
+                    // 气泡头草图顺序：外号 → 原名 → 模型芯片 → 思考 →
+                    // 耗时芯片 → 扣费芯片；一排不下自然换行两排完整显示
                     FlowLayout(spacing: 7, lineSpacing: 5) {
                         Text(family?.nickname ?? "AI")
                             .font(.system(size: 14.5, weight: .bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        if let originalName = family?.originalName, !originalName.isEmpty {
-                            Text(originalName)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if let family {
+                            Text(family.originalName)
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         if let model = message.model, !model.isEmpty {
                             ModelNameView(model: model, family: family,
                                           fontSize: 10.5, flat: true, compact: true)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2.5)
-                                .background(metaChipFill)
-                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                .background {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(LiquidGlass.panel2)
+                                }
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         thinkingBadge
                         durationLabel
                         costLabel
                     }
+                    .frame(minHeight: 22, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    AssistantMessageBody(
-                        message: message,
-                        family: family,
-                        codeAutoFollow: generationStartedAt != nil && codeAutoFollow
-                    )
+                    Group {
+                        if message.content.isEmpty {
+                            HStack(spacing: 5) {
+                                ForEach(0..<3, id: \.self) { _ in
+                                    Circle().fill(Color.secondary.opacity(0.7))
+                                        .frame(width: 7, height: 7)
+                                }
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 6)
+                        } else {
+                            RichContentView(text: message.content, family: family,
+                                            messageID: message.id,
+                                            codeAutoFollow: generationStartedAt != nil && codeAutoFollow)
+                        }
+                    }
+                    // 气泡列撑满头像右侧全部可用宽并左对齐：旧版靠
+                    // 内容定宽 + 尾部 Spacer，代码卡/标题栏一溢出
+                    // 气泡就被顶歪、四角显示不完整。现在气泡宽度
+                    // 只由屏幕宽决定，内部一律在框内排版/换行。
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, AppLayout.bubblePaddingH)
+                    .padding(.vertical, AppLayout.bubblePaddingV)
+                    .background { assistantBubble }
+                    .overlay {
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 7, bottomLeadingRadius: 20,
+                            bottomTrailingRadius: 20, topTrailingRadius: 20,
+                            style: .continuous)
+                            .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
+                    }
+                    .shadow(color: Color.black.opacity(0.16), radius: 16, y: 7)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -1881,758 +2055,103 @@ struct MessageRow: View, Equatable {
         }
     }
 
-    /// 回复耗时（气泡上方名字行）：对齐网页 `.meta-chip.secs`，
-    /// 生成中实时走已用时，完成后固定总耗时；旧历史没有耗时数据就不显示。
+    /// 草图 meta-chip：10.5px、padding 2.5/8、圆角 9、panel2 底+描边
+    private func metaChip(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(LiquidGlass.panel2)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
+            }
+    }
+
+    /// 回复耗时（气泡上方名字行）：生成中实时走已用时，完成后固定总耗时；
+    /// 旧历史没有耗时数据就不显示，绝不编造。续写时已用时在原耗时上累加。
     @ViewBuilder
     private var durationLabel: some View {
         if let startedAt = generationStartedAt {
-            TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
+            TimelineView(.periodic(from: startedAt, by: 0.25)) { context in
                 let elapsed = (message.durationSeconds ?? 0)
                     + max(0, context.date.timeIntervalSince(startedAt))
-                durationChipText(String(format: "%.1fs", elapsed))
+                metaChip(dispDuration(elapsed))
             }
         } else if let duration = message.durationSeconds, duration > 0 {
-            durationChipText(String(format: "%.1fs", duration))
+            metaChip(dispDuration(duration))
         }
     }
 
-    /// 服务端真实扣费胶囊：对齐网页 `.meta-chip.cost`。
-    /// 只有 `/api/me/chat` 明确回传 cost 后才显示；直连模式不估算、不编造。
+    /// 本次实扣（气泡上方名字行）：中转站余额真实扣费+回复后余额；
+    /// 旧历史没记录不显示，查不到如实「扣费未知」，不编造。
     @ViewBuilder
     private var costLabel: some View {
         if message.costRecorded == true {
             Text(costText)
                 .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(costTextColor)
+                .foregroundStyle(Color(UIColor { traits in
+                    traits.userInterfaceStyle == .dark
+                        ? UIColor(red: 110/255, green: 231/255, blue: 183/255, alpha: 1)
+                        : UIColor(red: 10/255, green: 125/255, blue: 79/255, alpha: 1)
+                }))
+                .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 2.5)
-                .background(costFill)
-                .overlay {
+                .background {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(costStroke, lineWidth: 1)
+                        .fill(Color.green.opacity(0.16))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.green.opacity(0.45), lineWidth: 1)
+                        }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
     }
-
     private var costText: String {
-        guard let actualCost = message.actualCost else { return "扣费未知" }
-        var text = "扣 \(webMoney(actualCost))"
-        if let balanceAfter = message.balanceAfter {
-            text += " · 余 \(webMoney(balanceAfter, digits: 4))"
+        guard let cost = message.actualCost else { return "扣费未知" }
+        var text = "扣 " + Self.fmtMoney(cost, digits: 6)
+        if let bal = message.balanceAfter {
+            text += " · 余 " + Self.fmtMoney(bal, digits: 4)
         }
         return text
     }
-
-    private var costTextColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0x6E / 255, green: 0xE7 / 255, blue: 0xB7 / 255, alpha: 1)
-                : UIColor(red: 0x0A / 255, green: 0x7D / 255, blue: 0x4F / 255, alpha: 1)
-        })
+    static func fmtMoney(_ n: Double, digits: Int) -> String {
+        var s = String(format: "%.*f", digits, n)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s += "00" }
+        if let dot = s.firstIndex(of: "."), s.distance(from: dot, to: s.endIndex) < 3 { s += "0" }
+        return "$" + s
     }
 
-    private var costFill: Color {
-        Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255, opacity: 0.16)
-    }
-
-    private var costStroke: Color {
-        Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255, opacity: 0.45)
-    }
-
-    /// 助手气泡：严格对齐网页 `.bubble`——深色白 8%、浅色白 72%，
-    /// 1px 自适应玻璃描边；不再额外叠家族色渐变，避免和网页相比发彩、发脏。
+    /// 助手气泡：草图统一 --bubble 底 + 顶部内高光，
+    /// 不带家族色，八家背景完全一致。
+    /// 帧率靠 MessageRow Equatable 只重绘当前气泡，不靠去掉磨砂。
     private var assistantBubble: some View {
+        // 草图 ai bubble：radius20、左上 7
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 7, bottomLeadingRadius: 20,
             bottomTrailingRadius: 20, topTrailingRadius: 20,
             style: .continuous)
-        return shape.fill(Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(white: 1, alpha: 0.08)
-                : UIColor(white: 1, alpha: 0.72)
-        }))
-        .overlay {
-            shape.strokeBorder(Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor.white.withAlphaComponent(0.16)
-                    : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
-            }), lineWidth: 1)
+        // 草图 .bubble：所有 AI 共用 --bubble 同一底色 + 顶部
+        // inset 高光。旧版再叠每家 primary/secondary 渐变，
+        // 八家气泡底色各不一样、切换氛围后更明显（主人反馈
+        // 气泡背景很多不一致），现家族色不进气泡背景。
+        return ZStack {
+            shape.fill(LiquidGlass.bubble)
+            shape.fill(LinearGradient(
+                colors: [Color.white.opacity(0.28), Color.clear],
+                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.12)))
         }
-    }
-
-    /// 网页 `.meta-chip` 的中性胶囊底：深色 panel2 = 白 7%，浅色为深蓝黑 5%。
-    private var metaChipFill: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.07)
-                : UIColor(red: 20 / 255, green: 22 / 255, blue: 50 / 255, alpha: 0.05)
-        })
-    }
-
-    private func durationChipText(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 2.5)
-            .background(metaChipFill)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
-}
-
-/// AI 消息正文：网页不是把所有内容塞进同一个大气泡，而是每段文字一个
-/// `.bubble.md`，代码/HTML 文件是与气泡并列的 `.deliver` 卡片。
-struct AssistantMessageBody: View {
-    let message: ChatMessage
-    let family: AIFamily?
-    let codeAutoFollow: Bool
-
-    var body: some View {
-        if message.content.isEmpty {
-            ProgressView().controlSize(.small)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .webAssistantBubble()
-        } else {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                    switch segment {
-                    case .text(let text):
-                        TextWithMedia(text: text, family: family)
-                            .webAssistantBubble()
-                    case .code(let lang, let code):
-                        if Self.isHTML(lang: lang, code: code) {
-                            WebHTMLDeliveryCard(
-                                code: code,
-                                family: family,
-                                autoFollow: codeAutoFollow
-                            )
-                        } else {
-                            WebCodeDeliveryCard(
-                                lang: lang,
-                                code: code,
-                                family: family,
-                                autoFollow: codeAutoFollow
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var segments: [RichSegment] {
-        RichSegmentCache.shared.segments(messageID: message.id, text: message.content)
-    }
-
-    private static func isHTML(lang: String, code: String) -> Bool {
-        let normalized = lang.lowercased()
-        if ["html", "htm"].contains(normalized) { return true }
-        let head = String(code.prefix(1024)).lowercased()
-        return head.contains("<html") || head.contains("<!doctype html")
-    }
-}
-
-private struct WebAssistantBubbleModifier: ViewModifier {
-    func body(content: Content) -> some View {
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: 7, bottomLeadingRadius: 20,
-            bottomTrailingRadius: 20, topTrailingRadius: 20,
-            style: .continuous)
-        content
-            .padding(.horizontal, 15)
-            .padding(.vertical, 12)
-            .background(shape.fill(Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(white: 1, alpha: 0.08)
-                    : UIColor(white: 1, alpha: 0.72)
-            })))
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.28))
-                    .frame(height: 1)
-            }
-            .overlay {
-                shape.strokeBorder(Color(UIColor { traits in
-                    traits.userInterfaceStyle == .dark
-                        ? UIColor.white.withAlphaComponent(0.16)
-                        : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
-                }), lineWidth: 1)
-            }
-            .clipShape(shape)
-            .shadow(color: Color.black.opacity(0.16), radius: 16, y: 8)
-    }
-}
-
-extension View {
-    func webAssistantBubble() -> some View {
-        modifier(WebAssistantBubbleModifier())
-    }
-}
-
-/// 网页版非 HTML 代码交付卡：标题取首个有效代码行；第二排只有语言和
-/// 字节数；代码深色盒固定最大高度；操作按钮在卡片底部，而不是标题右侧。
-struct WebCodeDeliveryCard: View {
-    let lang: String
-    let code: String
-    let family: AIFamily?
-    var autoFollow: Bool = false
-
-    @State private var showFullCode = false
-
-    private var accent: Color { family?.primary ?? Color(red: 0.435, green: 0.365, blue: 0.941) }
-    private var accent2: Color { family?.secondary ?? Color(red: 0.557, green: 0.439, blue: 0.988) }
-
-    private var label: String {
-        let value = lang.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? "代码" : value.uppercased()
-    }
-
-    private var title: String {
-        let firstLine = code
-            .split(separator: "\n")
-            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
-            .trimmingCharacters(in: .whitespaces)
-        guard let firstLine, !firstLine.isEmpty else { return "代码交付" }
-        return String(firstLine.prefix(60))
-    }
-
-    private var panelColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 24 / 255, green: 26 / 255, blue: 44 / 255, alpha: 0.72)
-                : UIColor(white: 1, alpha: 0.78)
-        })
-    }
-
-    private var borderColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.16)
-                : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
-        })
-    }
-
-    private var mutedFill: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.07)
-                : UIColor(red: 20 / 255, green: 22 / 255, blue: 50 / 255, alpha: 0.05)
-        })
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(title)
-                    .font(.system(size: 16.5, weight: .bold))
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 6) {
-                    Text(label)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(
-                            LinearGradient(colors: [accent, accent2],
-                                           startPoint: .topLeading,
-                                           endPoint: .bottomTrailing)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    Text(fmtFileSize(code.utf8.count))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
-                        .background(mutedFill)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(borderColor, lineWidth: 1)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
-            }
-            .padding(.horizontal, 13)
-            .padding(.top, 11)
-            .padding(.bottom, 9)
-
-            CodeTextView(
-                code: code,
-                autoFollow: autoFollow,
-                initialFollow: true,
-                fontSize: 12.5,
-                textColor: UIColor(red: 0xC9 / 255, green: 0xE7 / 255, blue: 0xFF / 255, alpha: 1),
-                textInsets: UIEdgeInsets(top: 13, left: 15, bottom: 13, right: 15),
-                lineHeightMultiple: 1.65,
-                showsScrollIndicator: false
-            )
-            .frame(maxWidth: .infinity)
-            .frame(height: 230)
-            .background(Color(UIColor { traits in
-                traits.userInterfaceStyle == .dark
-                    ? UIColor(red: 8 / 255, green: 10 / 255, blue: 22 / 255, alpha: 0.82)
-                    : UIColor(red: 0x14 / 255, green: 0x17 / 255, blue: 0x2E / 255, alpha: 1)
-            }))
-
-            HStack(spacing: 7) {
-                Button {
-                    showFullCode = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 15, weight: .bold))
-                        Text("全屏")
-                    }
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(minWidth: 104, minHeight: 40)
-                    .background(
-                        LinearGradient(colors: [accent, accent2],
-                                       startPoint: .topLeading,
-                                       endPoint: .bottomTrailing)
-                    )
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.45))
-                            .frame(height: 1)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
-                }
-                .buttonStyle(WebDeliverButtonStyle())
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
-        }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(panelColor))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.white.opacity(0.30))
-                .frame(height: 1)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.black.opacity(0.22), radius: 17, y: 7)
-        .fullScreenCover(isPresented: $showFullCode) {
-            FullCodeView(title: title, code: code, family: family, typeText: label)
-        }
-    }
-}
-
-struct WebHTMLDeliveryCard: View {
-    let code: String
-    let family: AIFamily?
-    var autoFollow: Bool = false
-
-    private enum HTMLMode {
-        case code
-        case preview
-    }
-
-    @State private var mode: HTMLMode = .code
-    @State private var previewLoaded = false
-    @State private var showFullCode = false
-    @State private var showPreview = false
-
-    private var accent: Color { family?.primary ?? Color(red: 0.435, green: 0.365, blue: 0.941) }
-    private var accent2: Color { family?.secondary ?? Color(red: 0.557, green: 0.439, blue: 0.988) }
-
-    private var title: String {
-        let head = String(code.prefix(6000))
-        guard let range = head.range(
-            of: "<title[^>]*>([^<]+)</title>",
-            options: [.regularExpression, .caseInsensitive]) else {
-            return "网页交付"
-        }
-        let raw = String(head[range])
-        let value = raw
-            .replacingOccurrences(of: "</?title[^>]*>", with: "",
-                                  options: [.regularExpression, .caseInsensitive])
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return "网页交付" }
-        return String(value.prefix(80)) + " · 网页交付"
-    }
-
-    private var stageHeight: CGFloat {
-        min(560, UIScreen.main.bounds.height * 0.62)
-    }
-
-    private var panelColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 24 / 255, green: 26 / 255, blue: 44 / 255, alpha: 0.72)
-                : UIColor(white: 1, alpha: 0.78)
-        })
-    }
-
-    private var borderColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.16)
-                : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
-        })
-    }
-
-    private var mutedFill: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.07)
-                : UIColor(red: 20 / 255, green: 22 / 255, blue: 50 / 255, alpha: 0.05)
-        })
-    }
-
-    var body: some View {
-        VStack(spacing: 0) {
-            htmlHeader
-                .padding(EdgeInsets(top: 2, leading: 3, bottom: 10, trailing: 3))
-
-            segmentedTabs
-                .padding(.bottom, 10)
-
-            switch mode {
-            case .code:
-                codePane
-            case .preview:
-                previewPane
-            }
-
-            Button {
-                if mode == .code {
-                    showFullCode = true
-                } else {
-                    showPreview = true
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 15, weight: .bold))
-                    Text("全屏")
-                }
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 42)
-                .background(
-                    LinearGradient(colors: [accent, accent2],
-                                   startPoint: .topLeading,
-                                   endPoint: .bottomTrailing)
-                )
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.45))
-                        .frame(height: 1)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
-            }
-            .buttonStyle(WebDeliverButtonStyle())
-            .padding(.top, 10)
-        }
-        .padding(10)
-        .background {
-            ZStack {
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(panelColor)
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            stops: [
-                                .init(color: accent.opacity(0.20), location: 0),
-                                .init(color: .clear, location: 0.46)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            }
-        }
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.white.opacity(0.42))
-                .frame(height: 1)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(accent.opacity(0.34), lineWidth: 1)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: Color.black.opacity(0.24), radius: 21, y: 9)
-        .fullScreenCover(isPresented: $showPreview) {
-            HTMLPreviewView(title: title, html: code, family: family)
-        }
-        .fullScreenCover(isPresented: $showFullCode) {
-            FullCodeView(title: title, code: code, family: family, typeText: "HTML")
-        }
-    }
-
-    private var htmlHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(LinearGradient(colors: [accent, accent2],
-                                         startPoint: .topLeading,
-                                         endPoint: .bottomTrailing))
-                    .frame(width: 38, height: 38)
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Color.white.opacity(0.55))
-                            .frame(height: 1)
-                            .padding(.horizontal, 5)
-                    }
-                    .shadow(color: Color.black.opacity(0.25), radius: 9, y: 4)
-                Image(systemName: "globe")
-                    .font(.system(size: 19, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title)
-                    .font(.system(size: 15.5, weight: .bold))
-                    .lineSpacing(0.46)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                HStack(spacing: 5) {
-                    Text("HTML")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(
-                            LinearGradient(colors: [accent, accent2],
-                                           startPoint: .topLeading,
-                                           endPoint: .bottomTrailing)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                    HStack(spacing: 4) {
-                        ZStack {
-                            Circle()
-                                .fill(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.18))
-                                .frame(width: 12, height: 12)
-                            Circle()
-                                .fill(Color(red: 0.204, green: 0.827, blue: 0.600))
-                                .frame(width: 6, height: 6)
-                        }
-                        Text("可运行")
-                            .font(.system(size: 11, weight: .bold))
-                    }
-                    .foregroundStyle(liveTextColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.16))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.42),
-                                          lineWidth: 1)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-                    Text(fmtFileSize(code.utf8.count))
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(mutedFill)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(borderColor, lineWidth: 1)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private var segmentedTabs: some View {
-        HStack(spacing: 4) {
-            tabButton(.code, label: "代码")
-            tabButton(.preview, label: "预览")
-        }
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(mutedFill))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: 1)
-        }
-        .shadow(color: Color.black.opacity(0.18), radius: 13, y: 5)
-    }
-
-    private func tabButton(_ target: HTMLMode, label: String) -> some View {
-        let selected = mode == target
-        return Button {
-            withAnimation(.easeOut(duration: 0.15)) {
-                mode = target
-                if target == .preview { previewLoaded = true }
-            }
-        } label: {
-            Text(label)
-                .font(.system(size: 14.5, weight: .bold))
-                .foregroundStyle(selected ? Color.white : Color.secondary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background {
-                    if selected {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(LinearGradient(colors: [accent, accent2],
-                                                 startPoint: .topLeading,
-                                                 endPoint: .bottomTrailing))
-                            .overlay(alignment: .top) {
-                                Rectangle()
-                                    .fill(Color.white.opacity(0.50))
-                                    .frame(height: 1)
-                                    .padding(.horizontal, 5)
-                            }
-                            .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
-                    }
-                }
-        }
-        .buttonStyle(WebDeliverButtonStyle())
-    }
-
-    private var codePane: some View {
-        CodeTextView(
-            code: code,
-            autoFollow: autoFollow,
-            initialFollow: true,
-            fontSize: 12.5,
-            textColor: UIColor(red: 0xC9 / 255, green: 0xE7 / 255, blue: 0xFF / 255, alpha: 1),
-            textInsets: UIEdgeInsets(top: 13, left: 15, bottom: 13, right: 15),
-            lineHeightMultiple: 1.65,
-            showsScrollIndicator: true
-        )
-        .frame(maxWidth: .infinity)
-        .frame(height: stageHeight)
-        .background(codeBackgroundColor)
-        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-    }
-
-    private var previewPane: some View {
-        VStack(spacing: 0) {
-            browserChrome
-            if previewLoaded {
-                DeferredWebPreview(html: code, family: family,
-                                   height: stageHeight, cardChrome: false)
-            } else {
-                Rectangle()
-                    .fill(Color.white)
-                    .frame(height: stageHeight)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 19, style: .continuous)
-                .strokeBorder(browserBorderColor, lineWidth: 1)
-        }
-        .shadow(color: Color.black.opacity(0.18), radius: 13, y: 5)
-    }
-
-    private var browserChrome: some View {
-        HStack(spacing: 9) {
-            HStack(spacing: 5) {
-                Circle().fill(Color(red: 0.988, green: 0.443, blue: 0.522)).frame(width: 8, height: 8)
-                Circle().fill(Color(red: 0.984, green: 0.749, blue: 0.141)).frame(width: 8, height: 8)
-                Circle().fill(Color(red: 0.204, green: 0.827, blue: 0.600)).frame(width: 8, height: 8)
-            }
-
-            Text("网页预览")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(browserTextColor)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 22)
-                .padding(.horizontal, 10)
-                .background(addressFill)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-
-            Text("↻")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(browserTextColor)
-                .frame(width: 12, height: 16)
-        }
-        .padding(.horizontal, 11)
-        .frame(height: 34)
-        .background(chromeBackground)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(chromeDivider)
-                .frame(height: 1)
-        }
-    }
-
-    private var liveTextColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.431, green: 0.906, blue: 0.718, alpha: 1)
-                : UIColor(red: 0.039, green: 0.490, blue: 0.310, alpha: 1)
-        })
-    }
-
-    private var codeBackgroundColor: Color {
-        Color(UIColor(red: 20 / 255, green: 23 / 255, blue: 46 / 255, alpha: 1))
-    }
-
-    private var browserBorderColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.20)
-                : UIColor(red: 20 / 255, green: 22 / 255, blue: 48 / 255, alpha: 0.14)
-        })
-    }
-
-    private var browserTextColor: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.784, green: 0.796, blue: 0.894, alpha: 1)
-                : UIColor(red: 0.337, green: 0.357, blue: 0.471, alpha: 1)
-        })
-    }
-
-    private var addressFill: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.10)
-                : UIColor(red: 20 / 255, green: 22 / 255, blue: 48 / 255, alpha: 0.07)
-        })
-    }
-
-    private var chromeDivider: Color {
-        Color(UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor.white.withAlphaComponent(0.10)
-                : UIColor(red: 20 / 255, green: 22 / 255, blue: 48 / 255, alpha: 0.09)
-        })
-    }
-
-    private var chromeBackground: Color {
-        Color(UIColor { traits in
-            if traits.userInterfaceStyle == .dark {
-                return UIColor(red: 34 / 255, green: 36 / 255, blue: 62 / 255, alpha: 0.96)
-            }
-            return UIColor(red: 238 / 255, green: 240 / 255, blue: 250 / 255, alpha: 0.92)
-        })
-    }
-}
-
-private struct WebDeliverButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
     }
 }
 
@@ -2761,7 +2280,6 @@ struct ParagraphView: View, Equatable {
         Text(InlineMarkdownCache.shared.attributed(text))
             .font(.app(.body))
             .lineSpacing(5)
-            .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2813,7 +2331,7 @@ struct TextWithMedia: View {
     @State private var paragraphBox = ParagraphBox()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(paragraphBox.paragraphs(in: text).enumerated()),
                     id: \.offset) { _, paragraph in
                 paragraph.equatable()
@@ -2990,7 +2508,7 @@ struct SaveDownloadButton: View {
         Button { save() } label: {
             HStack(spacing: 5) {
                 if busy {
-                    ProgressView().controlSize(.small)
+                    GlassSpinner(size: 16)
                 } else {
                     Image(systemName: failed ? "exclamationmark.triangle"
                                       : "arrow.down.circle")
@@ -3183,19 +2701,19 @@ struct LiquidGlassVideoPlayer: View {
             .buttonStyle(.plain)
             .accessibilityLabel(ended ? "重播" : playing ? "暂停" : "播放")
 
-            Slider(value: Binding(
+            GlassScrubber(value: Binding(
                 get: { min(current, max(duration, 0)) },
                 set: { newValue in
                     current = newValue
                     player.seek(to: CMTime(seconds: newValue, preferredTimescale: 600),
                                 toleranceBefore: .zero, toleranceAfter: .zero)
                     if ended, newValue < duration - 0.3 { ended = false }
-                }), in: 0...max(duration, 0.1)) { editing in
+                }), range: 0...max(duration, 0.1),
+                tint: family?.readableTint ?? Color.white) { editing in
                 scrubbing = editing
                 if editing { showControls = true; hideTask?.cancel() }
                 else { scheduleHide() }
             }
-            .tint(family?.readableTint ?? Color.white)
             .accessibilityLabel("播放进度")
 
             Text("\(fmtTime(current)) / \(fmtTime(duration))")
@@ -3226,7 +2744,6 @@ struct LiquidGlassVideoPlayer: View {
         .padding(.vertical, 7)
         .background {
             let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
-            shape.fill(.ultraThinMaterial)
             shape.fill(Color.black.opacity(0.42))
             shape.fill(LinearGradient(
                 colors: [Color.white.opacity(0.20), Color.clear],
@@ -3465,7 +2982,7 @@ struct DownsampledRemoteImage: View {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
-                ProgressView()
+                GlassSpinner(size: 22)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .frame(height: placeholderHeight)
             }
@@ -3499,7 +3016,7 @@ struct MediaRow: View {
                     FileSizeChip(url: url, family: family).padding(8)
                 }
                 .onTapGesture { showFullImage = true }
-                .fullScreenCover(isPresented: $showFullImage) {
+                .sketchViewer(isPresented: $showFullImage) {
                     ZoomableImageView(url: url, family: family) { showFullImage = false }
                 }
             } else if ["mp4", "mov", "m4v", "webm"].contains(ext) {
@@ -3526,7 +3043,7 @@ struct MediaRow: View {
                 .overlay(alignment: .topLeading) {
                     FileSizeChip(url: url, family: family).padding(8)
                 }
-                .fullScreenCover(isPresented: $showFullVideo) {
+                .sketchViewer(isPresented: $showFullVideo) {
                     ZoomableVideoView(url: url, family: family) { showFullVideo = false }
                 }
             } else if ["mp3", "wav", "m4a", "aac", "ogg", "flac"].contains(ext) {
@@ -3842,6 +3359,7 @@ struct DeliveryHeader<Actions: View>: View {
     /// 手机宽度下一排从来排不下，ViewThatFits 每批流式刷新还要把
     /// 两种排法各测量一遍。全屏宽幅才用自适应一排/两排。
     var stacked = false
+    var runnable = false
     @ViewBuilder let actions: () -> Actions
 
     private var primary: Color { family?.tint ?? Color(.systemGray) }
@@ -3852,22 +3370,28 @@ struct DeliveryHeader<Actions: View>: View {
         Image(systemName: typeIcon)
             .font(.footnote.weight(.bold))
             .foregroundStyle(family?.onTint ?? Color.white)
-            .frame(width: 30, height: 30)
+            .frame(width: 38, height: 38)
             .background {
-                Circle().fill(LinearGradient(
-                    colors: [primary, secondary],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-                Circle().fill(LinearGradient(
-                    colors: [Color.white.opacity(0.32), Color.clear],
-                    startPoint: .top, endPoint: .center))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [primary, secondary],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Color.white.opacity(0.32), Color.clear],
+                        startPoint: .top, endPoint: .center))
             }
-            .overlay { Circle().strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8)
+            }
     }
 
     private var titleText: some View {
         Text(title)
             .font(titleFont)
             .foregroundStyle(.primary)
+            .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
             .multilineTextAlignment(.leading)
     }
@@ -3875,6 +3399,16 @@ struct DeliveryHeader<Actions: View>: View {
     private var capsules: some View {
         FlowLayout(spacing: 6, lineSpacing: 6) {
             DeliveryCapsule(text: typeText, systemImage: typeIcon, family: family)
+            if runnable {
+                HStack(spacing: 5) {
+                    Circle().fill(Color.green).frame(width: 7, height: 7)
+                    Text("可运行").font(.system(size: 11, weight: .bold))
+                }
+                .foregroundStyle(Color(red: 10/255, green: 125/255, blue: 79/255))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(Color.green.opacity(0.16)))
+                .overlay(Capsule().strokeBorder(Color.green.opacity(0.45), lineWidth: 1))
+            }
             if let metaText, !metaText.isEmpty {
                 DeliveryCapsule(text: metaText, family: family, filled: false)
             }
@@ -3962,7 +3496,6 @@ struct DeliveryActionButton: View {
                         colors: [Color.white.opacity(0.30), Color.clear],
                         startPoint: .top, endPoint: .center))
                 } else {
-                    Capsule().fill(.regularMaterial)
                     Capsule().fill(LiquidGlass.solid)
                 }
             }
@@ -3987,10 +3520,10 @@ struct CodeBlockView: View {
     /// 生成中且聊天列表在跟随底部时，代码区内部跟随输出
     var autoFollow: Bool = false
     private var primary: Color { family?.readableTint ?? Color(.systemGray) }
-    @State private var showFullCode = false
-    @State private var showPreview = false
-    @State private var showSource = false
-    @State private var copied = false
+    @State private var showViewer = false
+    /// 消息卡片内直接切换代码/预览：0=代码（默认）1=预览
+    /// （主人 2027-01-02 纠正：切换在消息界面，不在全屏页）
+    @State private var modeIndex = 0
     /// 标题/行数/HTML 判断增量缓存：流式每帧只算新增的一截，
     /// 不再每帧扫全文数行、扫头部正则（长交付越写越卡的来源之一）
     @State private var metrics = CodeMetricsCache()
@@ -4006,47 +3539,23 @@ struct CodeBlockView: View {
         VStack(spacing: 0) {
             DeliveryHeader(
                 title: title,
-                typeText: isHTML ? "HTML 网页" : "代码",
+                typeText: isHTML ? "HTML" : "代码",
                 typeIcon: isHTML ? "globe" : "chevron.left.forwardslash.chevron.right",
-                metaText: "\(lang.isEmpty ? "text" : lang) · \(lineCount) 行 · \(fmtFileSize(code.utf8.count))",
-                family: family, stacked: true) {
-                FlowLayout(spacing: 6, lineSpacing: 6) {
-                    if isCompleteHTML {
-                        DeliveryActionButton(
-                            title: showSource ? "预览" : "源码",
-                            systemImage: showSource ? "play.fill"
-                                : "chevron.left.forwardslash.chevron.right",
-                            family: family) { showSource.toggle() }
-                        DeliveryActionButton(
-                            title: "全屏",
-                            systemImage: "arrow.up.left.and.arrow.down.right",
-                            family: family, prominent: true) { showPreview = true }
-                            .accessibilityLabel("全屏查看可视化界面")
-                    } else if isHTML {
-                        DeliveryActionButton(
-                            title: "全屏",
-                            systemImage: "arrow.up.left.and.arrow.down.right",
-                            family: family, prominent: true) { showPreview = true }
-                            .accessibilityLabel("全屏查看可视化界面")
-                    }
-                    DeliveryActionButton(
-                        title: "代码",
-                        systemImage: "chevron.left.forwardslash.chevron.right",
-                        family: family) { showFullCode = true }
-                        .accessibilityLabel("全屏查看代码")
-                    DeliveryActionButton(
-                        title: copied ? "已复制" : "复制",
-                        systemImage: copied ? "checkmark" : "doc.on.doc",
-                        family: family) {
-                        UIPasteboard.general.string = code
-                        copied = true
-                    }
-                }
+                metaText: fmtFileSize(code.utf8.count),
+                family: family,
+                titleFont: .system(size: 15.5, weight: .bold),
+                stacked: true, runnable: isCompleteHTML) {
+                EmptyView()
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(10)
 
-            Divider()
+            if isCompleteHTML {
+                SketchSeg(options: ["代码", "预览"],
+                          selectedIndex: modeIndex,
+                          family: family ?? .claude) { modeIndex = $0 }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+            }
 
             // 只查有没有非空白字符：trimmingCharacters 每批刷新都
             // 把整份代码复制一遍再判空，长交付纯浪费
@@ -4056,25 +3565,74 @@ struct CodeBlockView: View {
                     .foregroundStyle(.secondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if isCompleteHTML, !showSource {
+            } else if isCompleteHTML, modeIndex == 1 {
                 // 气泡内 HTML 直接运行预览（延迟创建 + 复用池，见
                 // DeferredWebPreview）：宿主标题栏在预览上方独立一排，
                 // 预览区内部不叠加任何宿主元素，交付页顶部完整露出。
-                DeferredWebPreview(html: code, family: family, height: 380)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(10)
+                // HTML 交付改浏览器窗口式模板（与网页版一致）：
+                // 顶部网页栏 + 内嵌预览，不再是普通附件卡堆叠
+                VStack(spacing: 0) {
+                    HStack(spacing: 9) {
+                        HStack(spacing: 5) {
+                            Circle().fill(Color(red: 0.98, green: 0.44, blue: 0.52)).frame(width: 8, height: 8)
+                            Circle().fill(Color(red: 0.98, green: 0.75, blue: 0.14)).frame(width: 8, height: 8)
+                            Circle().fill(Color(red: 0.20, green: 0.83, blue: 0.60)).frame(width: 8, height: 8)
+                        }
+                        Text("网页预览")
+                            .font(.app(.caption, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        Image(systemName: "arrow.clockwise")
+                            .font(.app(.caption, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(LiquidGlass.panel)
+                    DeferredWebPreview(html: code, family: family,
+                                   height: min(UIScreen.main.bounds.height * 0.62, 560))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 19, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.8)
+                }
+                .padding(10)
             } else {
                 // 用 UITextView 渲染代码：第一份 HTML 往往最长，
                 // SwiftUI Text + fixedSize 遇到超长行/大段代码会整块空白
                 // （只剩一个空对话框），UITextView 不会，第一份和第二份一样显示。
                 // 跟随生成时上屏全文增量追加；不跟随的超长代码只上屏
                 // 开头 16000 字预览，历史滚动不整份排版，复制/全屏仍是全文。
-                CodeTextView(code: autoFollow || code.utf8.count <= 16000
+                CodeScrollContainer(code: autoFollow || code.utf8.count <= 16000
                                  ? code : String(code.prefix(16000)),
-                             autoFollow: autoFollow, initialFollow: true)
+                             autoFollow: autoFollow, initialFollow: true,
+                             family: family)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 240)
+                    .frame(height: min(UIScreen.main.bounds.height * 0.62, 560))
             }
+            Button { showViewer = true } label: {
+                Text("全屏")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(family?.onTint ?? Color.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(LinearGradient(
+                                colors: [family?.primary ?? Color.gray,
+                                         family?.secondary ?? Color.gray],
+                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(10)
+            .accessibilityLabel(isCompleteHTML && modeIndex == 1
+                ? "全屏查看预览" : "全屏查看源码")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
@@ -4082,29 +3640,33 @@ struct CodeBlockView: View {
             // 渐变模糊一遍、每帧离屏重算——改实色玻璃+高光，
             // 观感一致，文字对比更高。阴影同理去掉（气泡已有投影，
             // 卡内再投一层只多一遍离屏渲染）。
-            RoundedRectangle(cornerRadius: AppLayout.innerRadius, style: .continuous)
-                .fill(LiquidGlass.solidStrong)
-            RoundedRectangle(cornerRadius: AppLayout.innerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(LiquidGlass.panel)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .fill(LinearGradient(
-                    colors: [primary.opacity(0.10), Color.white.opacity(0.20),
-                             Color.clear],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
+                    colors: [Color.white.opacity(0.30), Color.clear],
+                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.14)))
         }
-        .clipShape(RoundedRectangle(cornerRadius: AppLayout.innerRadius, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: AppLayout.innerRadius, style: .continuous)
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
                 .strokeBorder(
                     LinearGradient(colors: [Color.white.opacity(0.50),
                                             primary.opacity(0.38)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing),
                     lineWidth: 0.9)
         }
-        .fullScreenCover(isPresented: $showFullCode) {
-            FullCodeView(title: title, code: code, family: family,
-                         typeText: isHTML ? "HTML 网页源码" : "代码")
-        }
-        .fullScreenCover(isPresented: $showPreview) {
-            HTMLPreviewView(title: title, html: code, family: family)
+        .sketchViewer(isPresented: $showViewer) {
+            // 全屏跟随卡片当前页签:代码页全屏看源码、预览页全屏
+            // 看预览,不放切换/下载/复制(主人 2027-01-02 纠正,
+            // 与网页版一致);未写完的 HTML 卡片里看的是代码,
+            // 全屏同样看源码
+            CodePreviewViewer(title: title, code: code,
+                              html: isHTML ? code : nil, family: family,
+                              typeText: isHTML ? "HTML" : "代码",
+                              startInCode: !isCompleteHTML || modeIndex == 0) {
+                showViewer = false
+            }
         }
     }
 }
@@ -4191,21 +3753,10 @@ struct CodeTextView: UIViewRepresentable {
     /// 刚出现时是否默认跟随：聊天里的代码卡是，全屏查看不是（从头看起，
     /// 主人自己滑到代码底部后才开始跟随）
     var initialFollow: Bool = false
-    var fontSize: CGFloat = 13
-    var textColor: UIColor = .label
-    var textInsets: UIEdgeInsets = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-    var lineHeightMultiple: CGFloat = 1
-    var showsScrollIndicator: Bool = true
-
-    private var textAttributes: [NSAttributedString.Key: Any] {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = lineHeightMultiple
-        return [
-            .font: UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: textColor,
-            .paragraphStyle: paragraph
-        ]
-    }
+    /// 右侧常显导航条:滚动位置/可见比例回调 + 拖动导航条的目标位置
+    var onScroll: ((Double, Double) -> Void)? = nil
+    var targetFraction: Double? = nil
+    var darkBox = false
 
     final class Coordinator: NSObject, UITextViewDelegate {
         /// 是否贴着代码底部跟随（只由主人自己的滚动改变，
@@ -4215,9 +3766,24 @@ struct CodeTextView: UIViewRepresentable {
         /// 不整份重设 text、不整份重排版
         var currentCode = ""
         var lastFollowScrollAt = Date.distantPast
+        var onScroll: ((Double, Double) -> Void)? = nil
+        var lastTarget: Double? = nil
+
+        func report(_ scrollView: UIScrollView) {
+            let maxOffset = max(scrollView.contentSize.height
+                                - scrollView.bounds.height, 0)
+            let fraction = maxOffset > 0
+                ? min(max(Double(scrollView.contentOffset.y / maxOffset), 0), 1) : 0
+            let ratio = scrollView.contentSize.height > 0
+                ? min(Double(scrollView.bounds.height
+                             / scrollView.contentSize.height), 1) : 1
+            let cb = onScroll
+            DispatchQueue.main.async { cb?(fraction, ratio) }
+        }
         init(followBottom: Bool) { self.followBottom = followBottom }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            report(scrollView)
             // 只认主人手势引起的滚动：上滑离开底部停跟随，滑回底部恢复
             guard scrollView.isTracking || scrollView.isDragging
                     || scrollView.isDecelerating else { return }
@@ -4233,22 +3799,35 @@ struct CodeTextView: UIViewRepresentable {
         let view = UITextView()
         view.isEditable = false
         view.isSelectable = true
-        view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        view.textColor = textColor
+        view.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        view.textColor = darkBox ? UIColor(red: 0.92, green: 0.93, blue: 0.98, alpha: 1) : .label
         view.backgroundColor = .clear
-        view.textContainerInset = textInsets
+        // 右边留出常显导航条的位置,代码不被滑块压住
+        view.textContainerInset = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 26)
         view.textContainer.lineFragmentPadding = 0
         view.alwaysBounceVertical = true
-        view.showsVerticalScrollIndicator = showsScrollIndicator
+        // 系统指示条只闪一下,常显可拖的导航条由 CodeScrollContainer 叠加
+        view.showsVerticalScrollIndicator = false
         view.delegate = context.coordinator
+        context.coordinator.onScroll = onScroll
         // 长代码懒排版：只排看得见的部分，不整份 ensureLayout
         view.layoutManager.allowsNonContiguousLayout = true
-        view.attributedText = NSAttributedString(string: code, attributes: textAttributes)
+        view.text = code
         context.coordinator.currentCode = code
+        DispatchQueue.main.async { context.coordinator.report(view) }
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        context.coordinator.onScroll = onScroll
+        if let target = targetFraction,
+           target != context.coordinator.lastTarget {
+            context.coordinator.lastTarget = target
+            let maxOffset = max(view.contentSize.height - view.bounds.height, 0)
+            if maxOffset > 0 {
+                view.contentOffset.y = maxOffset * CGFloat(target)
+            }
+        }
         let old = context.coordinator.currentCode
         // 先比字节数：旧版 old != code 每批全文比较再 hasPrefix 扫一遍
         guard old.utf8.count != code.utf8.count || old != code else { return }
@@ -4263,9 +3842,10 @@ struct CodeTextView: UIViewRepresentable {
                                 as: UTF8.self)
             view.textStorage.append(NSAttributedString(
                 string: suffix,
-                attributes: textAttributes))
+                attributes: [.font: UIFont.monospacedSystemFont(ofSize: 12.5, weight: .regular),
+                             .foregroundColor: darkBox ? UIColor(red: 0.92, green: 0.93, blue: 0.98, alpha: 1) : UIColor.label]))
         } else {
-            view.attributedText = NSAttributedString(string: code, attributes: textAttributes)
+            view.text = code
             if !shouldFollow {
                 // 自由查看：保留主人正在看的位置，内容变长不拽走
                 view.contentOffset = offset
@@ -4288,23 +3868,126 @@ struct CodeTextView: UIViewRepresentable {
     }
 }
 
-struct FullCodeView: View {
-    let title: String
+/// 源码右侧常显导航条(与网页版一致):系统滚动指示只在滑动时闪一下,
+/// 长源码看不到位置;这里叠一条液态玻璃轨道+家族色滑块,常显可拖,
+/// 点轨道跳到对应位置。气泡内代码区与全屏源码共用。
+struct CodeScrollContainer: View {
     let code: String
+    var autoFollow: Bool = true
+    var initialFollow: Bool = false
+    var family: AIFamily? = nil
+    var darkBox = false
+    @State private var fraction: Double = 0
+    @State private var ratio: Double = 1
+    @State private var target: Double? = nil
+
+    var body: some View {
+        GeometryReader { geo in
+            let trackH = max(geo.size.height - 20, 60)
+            let thumbH = max(44, trackH * CGFloat(ratio))
+            ZStack(alignment: .topTrailing) {
+                CodeTextView(code: code, autoFollow: autoFollow,
+                             initialFollow: initialFollow,
+                             onScroll: { f, r in
+                                 if abs(f - fraction) > 0.001 { fraction = f }
+                                 if abs(r - ratio) > 0.001 { ratio = r }
+                             },
+                             targetFraction: target, darkBox: darkBox)
+                Group {
+                    Capsule()
+                        .fill(Color.primary.opacity(0.14))
+                        .frame(width: 5, height: trackH)
+                        .offset(x: -12.5, y: 10)
+                    Capsule()
+                        .fill(LinearGradient(
+                            colors: [family?.secondary ?? Color(.systemGray3),
+                                     family?.tint ?? Color(.systemGray)],
+                            startPoint: .top, endPoint: .bottom))
+                        .frame(width: 8, height: thumbH)
+                        .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                        .offset(x: -11,
+                                y: 10 + (trackH - thumbH) * CGFloat(fraction))
+                    Color.clear
+                        .frame(width: 20, height: geo.size.height)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let y = value.location.y - 10 - thumbH / 2
+                                let f = min(max(Double(
+                                    y / max(trackH - thumbH, 1)), 0), 1)
+                                fraction = f
+                                target = f
+                            })
+                }
+            }
+        }
+    }
+}
+
+/// 全屏查看（与网页版一致，主人 2027-01-02 纠正）：
+/// 代码/预览在消息卡片里直接切换（默认代码），全屏跟随当前页签：
+/// 代码页全屏看源码、预览页全屏看预览，不放切换、底部不放
+/// 下载/复制。纯代码没有预览，全屏看代码，代码区带右侧常显
+/// 导航条；全部产物点开无页签，默认全屏看预览。
+struct CodePreviewViewer: View {
+    let title: String
+    var code: String = ""
+    /// 可运行预览的 HTML（与 code 同源时传同一份）；nil = 无预览
+    var html: String? = nil
+    /// 网页链接产物全屏直接加载地址（无源码时用）
+    var url: URL? = nil
     var family: AIFamily? = nil
     var typeText: String = "代码"
-    @Environment(\.dismiss) private var dismiss
+    /// 从消息卡片代码页点全屏进来：全屏看源码；预览页进来或
+    /// 全部产物点开（无页签）为 false，全屏看预览
+    var startInCode: Bool = false
+    var onClose: () -> Void = {}
+
+    private var hasCode: Bool { !code.isEmpty }
+    private var hasPreview: Bool { html != nil || url != nil }
+    private var showCode: Bool { hasCode && (startInCode || !hasPreview) }
 
     var body: some View {
         VStack(spacing: 0) {
-            DeliveryHeader(
-                title: title, typeText: typeText,
-                typeIcon: "chevron.left.forwardslash.chevron.right",
-                metaText: fmtFileSize(code.utf8.count),
-                family: family,
-                titleFont: .system(size: 16.5, weight: .bold)) {
-                DeliveryActionButton(title: "关闭", systemImage: "xmark",
-                                     family: family) { dismiss() }
+            // 草图 viewer：左上关闭圆钮、居中标题、居中胶囊行
+            VStack(spacing: 8) {
+                ZStack {
+                    Text(title)
+                        .font(.system(size: 16.5, weight: .bold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 52)
+                    HStack {
+                        Button { onClose() } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 38, height: 38)
+                                .background { Circle().fill(LiquidGlass.glass) }
+                                .overlay { Circle().strokeBorder(LiquidGlass.glassBorder, lineWidth: 1) }
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("关闭")
+                        Spacer(minLength: 0)
+                    }
+                }
+                FlowLayout(spacing: 6, lineSpacing: 6) {
+                    DeliveryCapsule(text: typeText,
+                                    systemImage: hasPreview ? "globe"
+                                        : "chevron.left.forwardslash.chevron.right",
+                                    family: family)
+                    if let family {
+                        DeliveryCapsule(text: "\(family.nickname) \(family.originalName) 交付",
+                                        family: family, filled: false)
+                    }
+                    if hasCode {
+                        DeliveryCapsule(text: fmtFileSize(code.utf8.count),
+                                        family: family, filled: false)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -4312,21 +3995,36 @@ struct FullCodeView: View {
             .overlay(alignment: .bottom) {
                 Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
             }
-            CodeTextView(code: code)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if showCode {
+                CodeScrollContainer(code: code, family: family, darkBox: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(red: 16/255, green: 18/255, blue: 32/255))
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(10)
+            } else {
+                ZStack(alignment: .bottomLeading) {
+                    WebView(html: html ?? "", url: url)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    if !hasCode, let url {
+                        FileSizeChip(url: url, family: family)
+                            .padding(12)
+                    }
+                }
+                .padding(10)
+            }
         }
         .background(Color(.systemBackground))
     }
 }
 
-/// 交付标题栏下滑遮罩底：regularMaterial 磨砂 + 够实底色 + 家族色氛围
+/// 交付标题栏下滑遮罩底：草图 panel 底色 + 家族色氛围
 /// + 镜面高光 + 柔和投影。内容从栏下滚过被挡住，标题字高对比可读，
 /// 不透明到看不清字、也不透到与内容重叠。
 struct DeliveryTitleBarBackground: View {
     var family: AIFamily? = nil
     var body: some View {
         ZStack {
-            Rectangle().fill(.regularMaterial)
             Rectangle().fill(LiquidGlass.solid)
             if let family {
                 LinearGradient(
@@ -4340,52 +4038,6 @@ struct DeliveryTitleBarBackground: View {
                 startPoint: .top, endPoint: .center)
         }
         .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-    }
-}
-
-struct HTMLPreviewView: View {
-    let title: String
-    var html: String = ""
-    /// 网页链接产物全屏直接加载地址（与 html 二选一）
-    var url: URL? = nil
-    var family: AIFamily? = nil
-    var typeText: String = "HTML 网页"
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        // 标题栏独立一排（窄时自动两排）、网页在标题栏下面开始：
-        // 宿主标题栏/导航栏绝不叠加覆盖 WKWebView，交付页自带
-        // fixed 顶栏/HUD 完整露出。网页区只忽略底部安全区（贴底），
-        // 顶部不忽略——标题栏占的高度就是网页的起点。
-        VStack(spacing: 0) {
-            DeliveryHeader(
-                title: title, typeText: typeText, typeIcon: "globe",
-                metaText: html.isEmpty ? nil : fmtFileSize(html.utf8.count),
-                family: family,
-                titleFont: .system(size: 16.5, weight: .bold)) {
-                DeliveryActionButton(title: "关闭", systemImage: "xmark",
-                                     family: family, prominent: true) { dismiss() }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background { DeliveryTitleBarBackground(family: family) }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(LiquidGlass.edge).frame(height: 0.5)
-            }
-            ZStack(alignment: .bottomLeading) {
-                WebView(html: html, url: url)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if html.isEmpty, let url {
-                    FileSizeChip(url: url, family: family)
-                        .padding(12)
-                }
-            }
-        }
-        // 不忽略底部安全区：网页区止于 Home 指示条上方，交付页
-        // fixed 底栏/100vh 画布底部完整露出、不被指示条压住；
-        // 安全区由系统底色填充。以前 ignoresSafeArea(.bottom)
-        // 让网页伸到物理底边，底部内容被指示条遮挡看着像截断。
-        .background(Color(.systemBackground))
     }
 }
 
@@ -4430,9 +4082,6 @@ struct DeferredWebPreview: View {
     var url: URL? = nil
     var family: AIFamily? = nil
     var height: CGFloat = 340
-    /// 聊天网页交付卡按线上 `.deliver-frame` 贴边：白底、16pt 圆角、
-    /// 不额外描边；产物页旧样式仍使用磨砂卡片底和玻璃边。
-    var cardChrome: Bool = true
     @State private var active = false
     @State private var budgetID = UUID()
     @State private var waitingBudget = false
@@ -4441,19 +4090,14 @@ struct DeferredWebPreview: View {
         // 占位与网页同框居中：旧版 ZStack 左上对齐，占位图标贴在
         // 左上角、框宽靠内容撑，看着就是没居中/歪的
         ZStack(alignment: .center) {
-            if cardChrome {
-                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                    .fill(LiquidGlass.solidStrong)
-                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [(family?.primary ?? Color.clear).opacity(0.18),
-                                 (family?.secondary ?? Color.clear).opacity(0.07),
-                                 Color.clear],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-            } else {
-                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                    .fill(Color.white)
-            }
+            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                .fill(LiquidGlass.solidStrong)
+            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                .fill(LinearGradient(
+                    colors: [(family?.primary ?? Color.clear).opacity(0.18),
+                             (family?.secondary ?? Color.clear).opacity(0.07),
+                             Color.clear],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
             if active {
                 WebView(html: html, url: url, scrollEnabled: true)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4468,7 +4112,7 @@ struct DeferredWebPreview: View {
                             .font(.app(.footnote, weight: .semibold))
                             .foregroundStyle(.secondary)
                     } else {
-                        ProgressView().controlSize(.small)
+                        GlassSpinner(size: 16)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -4485,10 +4129,8 @@ struct DeferredWebPreview: View {
         .frame(height: height)
         .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
         .overlay {
-            if cardChrome {
-                RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                    .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
-            }
+            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
+                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
         }
         .task {
             // 停稳才创建：滑动中任务被取消，网页进程不白建；
@@ -4804,11 +4446,172 @@ struct WebView: UIViewRepresentable {
         // 或没写 viewport 时）：放开捏合 + viewport-fit=cover，
         // 并在 load 后补发一次 resize，让按窗口尺寸初始化的
         // 画布/HUD 以真实尺寸排版。只动 viewport 与 resize 事件，
-        // 不注入其他逻辑，不设消息通道，交付页与 App 仍隔离。
+        // 不设消息通道，交付页与 App 仍隔离。
         let script = WKUserScript(source: """
             (function(){function fix(){var m=document.querySelector('meta[name="viewport"]');if(!m){m=document.createElement('meta');m.name='viewport';(document.head||document.documentElement).appendChild(m);}var c=(m.getAttribute('content')||'width=device-width, initial-scale=1').split(',').map(function(s){return s.trim();}).filter(function(s){return s&&!/^(maximum-scale|minimum-scale|user-scalable|viewport-fit)/i.test(s);});c.push('viewport-fit=cover');c.push('maximum-scale=5');c.push('user-scalable=yes');m.setAttribute('content',c.join(', '));}fix();document.addEventListener('DOMContentLoaded',fix);window.addEventListener('load',function(){fix();requestAnimationFrame(function(){window.dispatchEvent(new Event('resize'));});});})();
             """, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         config.userContentController.addUserScript(script)
+        // 手机版带控制的 HTML 交付:画面在上、控制在下,下滑到控制
+        // 就看不到画面。注入与网页版同一套适配脚本(MF_SHIM):识别
+        // 画面区与下方控制,下滑时画面 fixed 钉顶常驻(约54%高;sticky 会被短父容器带走),控制在
+        // 下面滚动边调边看;左右排版先改上下排;带「画面置顶」小钮
+        // 可关。只改交付页内部排版,不设消息通道,仍与 App 隔离。
+        let mobileFit = WKUserScript(source: """(function(){
+ if(window.__mf)return;window.__mf=1;
+ var st=document.createElement('style');
+ st.textContent='@media (pointer:coarse){html,body{max-width:100vw;overflow-x:hidden}canvas,svg,video,img{max-width:100%}input,select,textarea{font-size:16px}input[type=range]{min-height:34px;width:100%}button,select{min-height:40px}}';
+ (document.head||document.documentElement).appendChild(st);
+ function vis(el){var r=el.getBoundingClientRect(),s=getComputedStyle(el);
+  return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';}
+ function fit(){
+  var W=innerWidth,H=innerHeight,coarse=matchMedia('(pointer:coarse)').matches;
+  if(W>980)return;
+  if(W>560&&!coarse)return;
+  var ctrls=[].slice.call(document.querySelectorAll(
+   'input,select,textarea,button,[role="slider"],[contenteditable="true"]')).filter(vis)
+   .filter(function(c){return !c.classList.contains('__mf-pill')});
+  if(!ctrls.length)return;
+  var cand=[].slice.call(document.querySelectorAll('canvas,svg,video')).filter(vis);
+  [].slice.call(document.querySelectorAll('div,section,main,figure')).forEach(function(el){
+   var id=(el.id+' '+(typeof el.className==='string'?el.className:'')).toLowerCase();
+   if(/stage|scene|screen|preview|game|board|visual|animation|render|playground|canvas-wrap|viewport/.test(id)&&vis(el)
+      &&!el.querySelector('input,select,textarea'))cand.push(el);});
+  if(!cand.length)cand=[].slice.call(document.querySelectorAll('img')).filter(vis);
+  var best=null,bestArea=0;
+  cand.forEach(function(el){var r=el.getBoundingClientRect();
+   if(r.width<W*0.4||r.height<80)return;
+   var a=r.width*Math.min(r.height,H);
+   if(a>bestArea){bestArea=a;best=el;}});
+  if(!best)return;
+  var br=best.getBoundingClientRect();
+  var side=ctrls.filter(function(c){var r=c.getBoundingClientRect();
+   return r.left>br.right-30&&r.top<br.bottom&&r.bottom>br.top;})[0];
+  var below=ctrls.some(function(c){return c.getBoundingClientRect().top>br.bottom-24;});
+  if(side&&!below){
+   var a=best.parentElement;
+   while(a&&a!==document.body){
+    if(a.contains(side)){var s=getComputedStyle(a);
+     if(s.display.indexOf('flex')>=0&&s.flexDirection.indexOf('row')===0){
+      a.style.setProperty('flex-direction','column','important');setTimeout(fit,80);return;}
+     if(s.display.indexOf('grid')>=0&&s.gridTemplateColumns.split(' ').length>1){
+      a.style.setProperty('grid-template-columns','1fr','important');setTimeout(fit,80);return;}
+     break;}
+    a=a.parentElement;}
+  }
+  var scrollable=document.documentElement.scrollHeight>H+40||document.body.scrollHeight>H+40;
+  var clipped=ctrls.some(function(c){return c.getBoundingClientRect().bottom>H+4;});
+  if(!below&&!scrollable&&!clipped)return;
+  var wrap=best;
+  while(wrap.parentElement&&wrap.parentElement!==document.body
+        &&wrap.parentElement!==document.documentElement){
+   var p=wrap.parentElement;
+   if(p.querySelector('input,select,textarea,button'))break;
+   var pr=p.getBoundingClientRect();
+   if(pr.height>H*0.78||pr.width<W*0.5)break;
+   wrap=p;}
+  if(wrap.dataset&&wrap.dataset.mf)return;
+  if(wrap.dataset)wrap.dataset.mf='1';
+  var bs=getComputedStyle(document.body);
+  if(clipped&&(bs.overflow==='hidden'||bs.overflowY==='hidden')){
+   document.body.style.overflowY='auto';
+   document.documentElement.style.overflowY='auto';
+   document.body.style.height='auto';
+   document.documentElement.style.height='auto';}
+  var bg=getComputedStyle(document.body).backgroundColor;
+  if(!bg||bg==='rgba(0, 0, 0, 0)'||bg==='transparent')bg='#ffffff';
+  var cap=Math.round(H*0.54);
+  var isMedia=/CANVAS|SVG|VIDEO|IMG/.test(wrap.tagName);
+  var media=isMedia?[wrap]:[].slice.call(wrap.querySelectorAll('canvas,svg,video,img'));
+  if(media.length&&!isMedia)wrap.style.setProperty('height','auto','important');
+  media.forEach(function(m){
+   m.style.setProperty('max-width','100%','important');
+   m.style.setProperty('max-height',cap+'px','important');
+   m.style.setProperty('height','auto','important');
+   m.style.setProperty('width',m.tagName==='SVG'?'100%':'auto','important');
+   m.style.setProperty('display','block','important');
+   m.style.setProperty('margin-left','auto','important');
+   m.style.setProperty('margin-right','auto','important');});
+  if(!media.length){
+   var wr0=wrap.getBoundingClientRect();
+   var scale=Math.min(1,cap/Math.max(1,wr0.height),(W-12)/Math.max(1,wr0.width));
+   if(scale<0.98)wrap.style.setProperty('zoom',String(scale),'important');}
+  var topOff=Math.max(6,Math.round(W*0.015));
+  var ph=document.createElement('div');
+  ph.className='__mf-ph';
+  ph.style.cssText='display:none;margin:0;padding:0;border:0;pointer-events:none';
+  wrap.parentNode.insertBefore(ph,wrap);
+  var moved=false,anc=wrap.parentElement;
+  while(anc&&anc!==document.body){var as=getComputedStyle(anc);
+   if((as.transform&&as.transform!=='none')||(as.filter&&as.filter!=='none')||
+      (as.perspective&&as.perspective!=='none')){moved=true;break;}
+   anc=anc.parentElement;}
+  var homeParent=wrap.parentNode,homeNext=wrap.nextSibling;
+  /* 本身就在顶部时不用吸顶:记下原始位置,下滑离开原位才钉;
+     原始位置在顶部附近的要多滑一小段才钉,避免一打开就吸顶 */
+  var naturalTop=wrap.getBoundingClientRect().top;
+  var pinTop=Math.max(0,Math.min(topOff,Math.round(naturalTop)));
+  var pinAfter=naturalTop<=topOff?12:0;
+  var on=true,pinned=false;
+  function unpin(){
+   ['position','top','left','width','max-height','overflow','z-index',
+    'background','box-shadow','border-radius','margin'].forEach(function(k){
+    wrap.style.removeProperty(k);});
+   ph.style.display='none';
+   if(moved&&wrap.parentNode===document.body)homeParent.insertBefore(wrap,homeNext);
+  }
+  function pin(){
+   var pr=(pinned?ph:wrap).getBoundingClientRect();
+   var should=on&&pr.top<pinTop-pinAfter;
+   if(should){
+    if(!pinned){pinned=true;
+     var wr=wrap.getBoundingClientRect();
+     ph.style.display='block';
+     ph.style.height=wr.height+'px';
+     ph.style.width=wr.width+'px';
+     if(moved&&wrap.parentNode!==document.body)document.body.appendChild(wrap);}
+    var r=ph.getBoundingClientRect();
+    wrap.style.setProperty('position','fixed','important');
+    wrap.style.setProperty('top',pinTop+'px','important');
+    wrap.style.setProperty('left',Math.round(r.left)+'px','important');
+    wrap.style.setProperty('width',Math.round(r.width)+'px','important');
+    wrap.style.setProperty('max-height',cap+'px','important');
+    wrap.style.setProperty('overflow','hidden','important');
+    wrap.style.setProperty('z-index','9998','important');
+    wrap.style.setProperty('background',bg,'important');
+    wrap.style.setProperty('box-shadow','0 10px 28px rgba(0,0,0,.18)','important');
+    wrap.style.setProperty('border-radius','14px','important');
+    wrap.style.setProperty('margin','0','important');
+   }else if(pinned){pinned=false;unpin();}
+  }
+  function onScroll(){pin();}
+  window.addEventListener('scroll',onScroll,{passive:true,capture:true});
+  document.addEventListener('scroll',onScroll,{passive:true,capture:true});
+  setInterval(pin,350);
+  window.addEventListener('resize',function(){cap=Math.round(innerHeight*0.54);pin();});
+  var pill=document.createElement('button');
+  pill.type='button';pill.className='__mf-pill';pill.textContent='画面置顶';
+  var fs=Math.max(12,Math.round(W*0.032));
+  pill.setAttribute('style','position:fixed;right:10px;bottom:10px;z-index:9999;border:0;'
+   +'border-radius:999px;padding:'+Math.round(fs*0.55)+'px '+Math.round(fs*0.95)+'px;'
+   +'font-size:'+fs+'px;font-weight:700;color:#fff;background:rgba(20,22,48,.72);'
+   +'backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);'
+   +'box-shadow:0 8px 22px rgba(0,0,0,.3);min-height:0');
+  pill.onclick=function(){on=!on;
+   if(!on&&pinned){pinned=false;unpin();
+    if(moved)homeParent.insertBefore(wrap,homeNext);}
+   pill.textContent=on?'画面置顶':'置顶已关';
+   pill.style.opacity=on?'1':'.75';pin();};
+  document.body.appendChild(pill);
+  pin();
+  window.dispatchEvent(new Event('resize'));
+ }
+ if(document.readyState==='loading')
+  document.addEventListener('DOMContentLoaded',fit);else fit();
+ window.addEventListener('load',fit);
+ setTimeout(fit,450);setTimeout(fit,1300);setTimeout(fit,2600);
+})();""",
+            injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        config.userContentController.addUserScript(mobileFit)
         config.allowsInlineMediaPlayback = true
         let view = WKWebView(frame: .zero, configuration: config)
         view.allowsBackForwardNavigationGestures = true
@@ -4862,7 +4665,7 @@ struct WebView: UIViewRepresentable {
     }
 }
 
-// MARK: - 历史对话（原生 List：左滑删除、长按菜单、搜索）
+// MARK: - 历史对话（草图左侧抽屉 + 底部操作窗 + 确认卡）
 
 struct HistoryView: View {
     @EnvironmentObject private var store: ChatStore
@@ -4874,15 +4677,13 @@ struct HistoryView: View {
     @State private var renaming: Conversation?
     @State private var renameText = ""
     @State private var deleting: Conversation?
+    @State private var convSheetDrag: CGFloat = 0
     @FocusState private var renameFocused: Bool
 
     private var filtered: [Conversation] {
         let all = store.historyConversations
         guard !search.isEmpty else { return all }
-        return all.filter {
-            $0.title.localizedCaseInsensitiveContains(search)
-                || $0.lastPreview.localizedCaseInsensitiveContains(search)
-        }
+        return all.filter { $0.title.contains(search) }
     }
 
     var body: some View {
@@ -4902,12 +4703,19 @@ struct HistoryView: View {
                 // 草图 .drawer：左侧全高小窗，宽 min(330, 86%)，
                 // 右侧玻璃描边 + 投影，从左边滑入（不是半全屏）
                 drawerPanel
+                    .allowsHitTesting(actionConv == nil && renaming == nil
+                                      && deleting == nil)
                     .frame(width: min(330, geo.size.width * 0.86))
                     .frame(maxWidth: .infinity, maxHeight: .infinity,
                            alignment: .leading)
                     .transition(.move(edge: .leading))
                 // 草图 convSheet：全宽底部操作窗叠在抽屉上，
                 // 重命名在同一张底窗里切换表单，抽屉不收起
+                if actionConv != nil {
+                    // 弹窗叠抽屉：遮罩升到抽屉之上，点抽屉区域关弹窗
+                    SketchScrim { actionConv = nil; renaming = nil }
+                        .zIndex(1)
+                }
                 if let conv = actionConv {
                     convActionSheet(conv)
                         .zIndex(2)
@@ -4991,20 +4799,18 @@ struct HistoryView: View {
                 .accessibilityLabel("新对话")
             }
             .padding(.horizontal, 16)
-            .padding(.top, 56)
+            .padding(.top, 58)
             .padding(.bottom, 12)
             ModelSearchField(text: $search, family: store.selectedFamily,
                              prompt: "搜索对话")
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
             if filtered.isEmpty {
-                SketchEmptyState(
-                    title: search.isEmpty ? "暂无对话" : "没有找到对话",
-                    systemImage: "bubble.left.and.bubble.right",
-                    message: search.isEmpty ? "点右上角开始一段新对话" : "换个关键词试试",
-                    family: store.selectedFamily)
-                    .padding(.horizontal, 16)
-                    .frame(maxHeight: .infinity)
+                Text(search.isEmpty ? "没有对话，点右上角新对话" : "没有找到对话")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 36)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
@@ -5020,19 +4826,11 @@ struct HistoryView: View {
         }
         .frame(maxHeight: .infinity)
         .background {
-            Rectangle().fill(.regularMaterial)
-            Rectangle().fill(LiquidGlass.solid)
-            LinearGradient(
-                colors: [store.selectedFamily.primary.opacity(0.20),
-                         store.selectedFamily.secondary.opacity(0.08),
-                         Color.clear],
-                startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(
-                colors: [store.selectedFamily.primary.opacity(0.18), Color.clear],
-                center: .topLeading, startRadius: 0, endRadius: 340)
+            Rectangle().fill(.ultraThinMaterial)
+            Rectangle().fill(LiquidGlass.drawer)
         }
         .overlay(alignment: .trailing) {
-            Rectangle().fill(LiquidGlass.edge).frame(width: 0.8)
+            Rectangle().fill(LiquidGlass.glassBorder).frame(width: 1)
         }
         .shadow(color: Color.black.opacity(0.38), radius: 30, x: 12)
     }
@@ -5044,20 +4842,39 @@ struct HistoryView: View {
             Capsule()
                 .fill(LinearGradient(
                     stops: [
-                        .init(color: store.selectedFamily.primary.opacity(0.72), location: 0),
-                        .init(color: store.selectedFamily.primary, location: 0.34),
-                        .init(color: store.selectedFamily.secondary, location: 0.66),
-                        .init(color: store.selectedFamily.secondary.opacity(0.72), location: 1),
+                        .init(color: store.selectedFamily.primary.opacity(0.40), location: 0),
+                        .init(color: store.selectedFamily.primary.opacity(0.55), location: 0.34),
+                        .init(color: store.selectedFamily.secondary.opacity(0.55), location: 0.66),
+                        .init(color: store.selectedFamily.secondary.opacity(0.40), location: 1),
                     ],
                     startPoint: .leading, endPoint: .trailing))
                 .overlay {
                     Capsule().fill(LinearGradient(
-                        colors: [Color.white.opacity(0.38), Color.clear],
+                        colors: [Color.white.opacity(0.18), Color.clear],
                         startPoint: .top, endPoint: .bottom))
                 }
+                .overlay { Capsule().fill(Color(red: 0.55, green: 0.58, blue: 0.65).opacity(0.42)) }
                 .frame(width: 58, height: 6)
                 .padding(.top, 13)
                 .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { convSheetDrag = max(0, $0.translation.height) }
+                        .onEnded { value in
+                            if value.translation.height > 90
+                                || (value.translation.height > 36
+                                    && value.predictedEndTranslation.height > 220) {
+                                actionConv = nil
+                                renaming = nil
+                            }
+                            withAnimation(.spring(response: 0.32,
+                                                  dampingFraction: 0.86)) {
+                                convSheetDrag = 0
+                            }
+                        })
+                .accessibilityLabel("下拉关闭")
             VStack(alignment: .leading, spacing: 10) {
                 if renaming?.id == conv.id {
                     Text("重命名对话")
@@ -5127,24 +4944,25 @@ struct HistoryView: View {
                 topLeadingRadius: 30, bottomLeadingRadius: 0,
                 bottomTrailingRadius: 0, topTrailingRadius: 30,
                 style: .continuous)
-            shape.fill(.regularMaterial)
-            shape.fill(LiquidGlass.solid)
+            shape.fill(LiquidGlass.panel)
             shape.fill(RadialGradient(
-                colors: [store.selectedFamily.primary.opacity(0.32), Color.clear],
-                center: .top, startRadius: 0, endRadius: 320))
+                colors: [store.selectedFamily.primary.opacity(0.30), Color.clear],
+                center: UnitPoint(x: 0.5, y: -0.08),
+                startRadius: 0, endRadius: 300))
         }
         .overlay {
             UnevenRoundedRectangle(
                 topLeadingRadius: 30, bottomLeadingRadius: 0,
                 bottomTrailingRadius: 0, topTrailingRadius: 30,
                 style: .continuous)
-                .strokeBorder(LiquidGlass.edge, lineWidth: 0.9)
+                .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
         }
         .clipShape(UnevenRoundedRectangle(
             topLeadingRadius: 30, bottomLeadingRadius: 0,
             bottomTrailingRadius: 0, topTrailingRadius: 30,
             style: .continuous))
-        .shadow(color: Color.black.opacity(0.42), radius: 34, y: -14)
+        .shadow(color: Color.black.opacity(0.45), radius: 38, y: -18)
+        .offset(y: convSheetDrag)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .transition(.move(edge: .bottom))
     }
@@ -5154,10 +4972,8 @@ struct HistoryView: View {
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: systemImage)
-                    .font(.body.weight(.semibold))
                 Text(title)
-                    .font(.app(.body, weight: .bold))
+                    .font(.system(size: 17.5, weight: .bold))
                 Spacer(minLength: 0)
             }
             .foregroundStyle(destructive ? Color.red : Color.primary)
@@ -5165,9 +4981,7 @@ struct HistoryView: View {
             .frame(height: 56)
             .background {
                 RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .fill(.regularMaterial)
-                RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .fill(LiquidGlass.solidStrong)
+                    .fill(LiquidGlass.panel2)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 19, style: .continuous)
@@ -5179,40 +4993,34 @@ struct HistoryView: View {
     }
 
     private func saveRename() {
+        guard !renameText.trimmingCharacters(in: .whitespaces).isEmpty else {
+            store.showToast("名字不能为空")
+            return
+        }
         if let conv = renaming { store.renameConversation(conv, title: renameText) }
         renaming = nil
         actionConv = nil
+        store.showToast("已重命名")
     }
 
     private func row(_ conv: Conversation) -> some View {
         // 点三点或长按弹 convSheet 底部操作窗（草图同款），
         // 不用系统 Menu/contextMenu；抽屉全程不收起
-        HStack(spacing: 4) {
-            HStack(spacing: 11) {
-                // 标题标注固定为命名/第一句回复那家，不跟最后一句或当前选中走
-                MessageFamilyAvatar(family: conv.labelFamily, size: 40)
+        HStack(alignment: .top, spacing: 4) {
+            HStack(alignment: .top, spacing: 11) {
+                // 头像认最后回复的那家，与点开后切换到的 AI 一致
+                MessageFamilyAvatar(family: conv.labelFamily, size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(conv.title)
                         .font(.system(size: 15.5, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !conv.lastPreview.isEmpty {
-                        Text(conv.lastPreview)
-                            .font(.app(.subheadline))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                        .lineLimit(2)
                     Text(metaLine(conv))
                         .font(.app(.caption))
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
-                if conv.id == store.currentConversation?.id {
-                    Image(systemName: "checkmark")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.tint)
-                }
             }
             .contentShape(Rectangle())
             .gesture(
@@ -5243,8 +5051,8 @@ struct HistoryView: View {
             if conv.id == store.currentConversation?.id {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(LinearGradient(
-                        colors: [(conv.labelFamily?.primary ?? store.selectedFamily.primary).opacity(0.30),
-                                 (conv.labelFamily?.secondary ?? store.selectedFamily.secondary).opacity(0.08)],
+                        colors: [store.selectedFamily.primary.opacity(0.30),
+                                 store.selectedFamily.secondary.opacity(0.08)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
             }
         }
@@ -5259,10 +5067,26 @@ struct HistoryView: View {
 
     private func metaLine(_ conv: Conversation) -> String {
         let date = Date(timeIntervalSince1970: conv.updatedAt / 1000)
-        let formatter = Self.metaFormatter
-        // 标注模型固定为第一句回复当时用的，不跟最新一家/当前选中走
-        let model = conv.labelModel.map(dispModel) ?? conv.labelFamily?.nickname ?? "AI"
-        return "\(model) · \(conv.messages.count) 条 · \(formatter.string(from: date))"
+        let cal = Calendar.current
+        let time: String
+        if Date().timeIntervalSince(date) < 60 {
+            time = "刚刚"
+        } else if cal.isDateInToday(date) {
+            let f = DateFormatter(); f.dateFormat = "HH:mm"
+            time = f.string(from: date)
+        } else if cal.isDateInYesterday(date) {
+            time = "昨天"
+        } else if let days = cal.dateComponents([.day],
+                from: cal.startOfDay(for: date),
+                to: cal.startOfDay(for: Date())).day, days < 7 {
+            let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN")
+            f.dateFormat = "EEE"; time = f.string(from: date)
+        } else {
+            let f = DateFormatter(); f.dateFormat = "M月d日"
+            time = f.string(from: date)
+        }
+        let nick = conv.labelFamily?.nickname ?? "AI"
+        return "\(nick) · \(time) · \(conv.messages.count) 条"
     }
 }
 
@@ -5323,8 +5147,8 @@ struct RatioBadge: View {
                         .font(.system(size: 17.5, weight: .bold))
                         .lineLimit(1)
                 }
-                .frame(minWidth: 64)
-                .padding(.horizontal, 10)
+                .frame(minWidth: 40)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -5364,29 +5188,16 @@ struct ModelSearchField: View {
                 .autocorrectionDisabled()
                 .focused($focused)
                 .submitLabel(.search)
-            if !text.isEmpty {
-                Button { text = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索")
-            }
         }
         .padding(.horizontal, 14)
         .frame(height: 42)
         .background {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(.regularMaterial)
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(LiquidGlass.solidMuted)
+                .fill(LiquidGlass.input)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(
-                    focused ? (family?.readableTint ?? Color.accentColor).opacity(0.75)
-                            : LiquidGlass.edge,
-                    lineWidth: focused ? 1.4 : 0.8)
+                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
         }
     }
 }
@@ -5414,23 +5225,39 @@ struct ModelRowCard: View, Equatable {
         // 草图 .model-opt：padding15/16 radius19 gap12 margin-bottom10，
         // 左模型名17.5+副行12.5，右 ratio-badge + check-fab28
         Button(action: action) {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
                     ModelNameView(model: model, family: family, fontSize: 17.5)
-                    if let ratio, ratio >= 2 {
-                        Text("高倍率，额度消耗翻倍")
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(Color(red: 0xFB/255, green: 0x71/255,
-                                                   blue: 0x85/255))
-                    } else if selected {
-                        Text(selectedBadge)
-                            .font(.system(size: 12.5, weight: .bold))
-                            .foregroundStyle(readable)
-                    } else {
-                        Text(model)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    // 适合做什么：一排小胶囊（最多3个），不挤字
+                    FlowLayout(spacing: 4, lineSpacing: 4) {
+                        ForEach(Array(modelUseTags(model).enumerated()),
+                                id: \.offset) { i, tag in
+                            Text(tag)
+                                .font(.system(size: 11,
+                                              weight: i == 0 ? .bold : .semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(primary.opacity(i == 0 ? 0.24 : 0.12),
+                                            in: Capsule())
+                                .overlay(Capsule().strokeBorder(
+                                    primary.opacity(i == 0 ? 0.55 : 0.34),
+                                    lineWidth: 0.8))
+                        }
+                        if selected {
+                            Text(selectedBadge)
+                                .font(.system(size: 11, weight: .bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(readable)
+                        }
+                        if let ratio, ratio >= 2 {
+                            Text("高倍率")
+                                .font(.system(size: 11, weight: .bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(Color(red: 0xFB/255, green: 0x71/255,
+                                                       blue: 0x85/255))
+                        }
                     }
                 }
                 Spacer(minLength: 0)
@@ -5443,20 +5270,19 @@ struct ModelRowCard: View, Equatable {
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(family?.onTint ?? Color.white)
                 }
-                .frame(width: 28, height: 28)
+                .frame(width: 24, height: 24)
                 .opacity(selected ? 1 : 0)
                 .scaleEffect(selected ? 1 : 0.5)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .padding(.vertical, 15)
             .background {
                 let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
-                shape.fill(.regularMaterial)
-                shape.fill(LiquidGlass.solidStrong)
+                shape.fill(LiquidGlass.panel2)
                 if selected {
                     shape.fill(LinearGradient(
-                        colors: [primary.opacity(0.42),
-                                 secondary.opacity(0.12)],
+                        colors: [primary.opacity(0.22),
+                                 secondary.opacity(0.08)],
                         startPoint: .topLeading, endPoint: .bottomTrailing))
                 }
                 shape.fill(LinearGradient(
@@ -5511,31 +5337,16 @@ struct GlassCard<Content: View>: View {
             .background {
                 let shape = RoundedRectangle(cornerRadius: cornerRadius,
                                              style: .continuous)
-                shape.fill(.regularMaterial)
-                shape.fill(LiquidGlass.solidStrong)
-                if let family {
-                    shape.fill(LinearGradient(
-                        colors: [family.primary.opacity(0.16),
-                                 family.secondary.opacity(0.06),
-                                 Color.clear],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                }
+                shape.fill(LiquidGlass.panel)
                 shape.fill(LinearGradient(
                     colors: [Color.white.opacity(0.28), Color.clear],
-                    startPoint: .top, endPoint: .center))
+                    startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.14)))
             }
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.60),
-                                     (family?.readableTint ?? LiquidGlass.edge).opacity(0.45),
-                                     LiquidGlass.edge],
-                            startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 0.9)
+                    .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
             }
-            .shadow(color: (family?.primary ?? Color.black).opacity(0.15),
-                    radius: 11, y: 5)
+            .shadow(color: Color.black.opacity(0.08), radius: 11, y: 5)
     }
 }
 
@@ -5565,16 +5376,11 @@ struct GlassTextField: View {
         .frame(minHeight: 50)
         .background {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(.regularMaterial)
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .fill(LiquidGlass.solid)
+                .fill(LiquidGlass.input)
         }
         .overlay {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
-                .strokeBorder(
-                    focused ? (family?.readableTint ?? Color.accentColor).opacity(0.75)
-                            : LiquidGlass.edge,
-                    lineWidth: focused ? 1.4 : 0.8)
+                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
         }
     }
 }
@@ -5603,12 +5409,11 @@ struct ModelPickerView: View {
     private var allModels: [String] {
         var seen = Set<String>()
         var all: [String] = []
-        if !store.currentModel.isEmpty {
-            all.append(store.currentModel)
-            seen.insert(store.currentModel)
-        }
         for model in store.currentModels where seen.insert(model).inserted {
             all.append(model)
+        }
+        if !store.currentModel.isEmpty, seen.insert(store.currentModel).inserted {
+            all.append(store.currentModel)
         }
         return all
     }
@@ -5656,7 +5461,6 @@ struct ModelPickerView: View {
         .padding(.vertical, 9)
         .background {
             let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-            shape.fill(.regularMaterial)
             shape.fill(LiquidGlass.solid)
             shape.fill(LinearGradient(
                 colors: [family.primary.opacity(0.14), Color.clear],
@@ -5670,17 +5474,22 @@ struct ModelPickerView: View {
 
     private func ratioStatusText(current: Double?) -> String {
         if detecting { return "正在向中转站查询倍率…" }
-        if !store.currentConfig.isConfigured { return "倍率 未查询 · 先填好接口地址和密钥" }
+        if !store.currentConfig.isConfigured { return "还没填 API，倍率未知" }
         if ratioQueryFailed { return "倍率 未知 · 查询失败，点刷新倍率重试" }
+        let group = store.currentConfig.ratioGroup
+        let desc = store.currentConfig.ratioGroupDescription ?? ""
+        var suffix = group.isEmpty ? "" : " · \(group)"
+        if !desc.isEmpty { suffix += " · 中转站描述：\(desc)" }
         if let current, current >= 2 {
-            return "当前模型高倍率 \(ProviderConfig.ratioText(current)) · 额度消耗翻倍"
+            return "当前模型高倍率 \(ProviderConfig.ratioText(current)) · 额度消耗翻倍" + suffix
         }
+        if current == nil { suffix += " · 当前模型倍率未知" }
         if let ratioUpdatedAt {
             let f = DateFormatter()
             f.dateFormat = "HH:mm:ss"
-            return "倍率已更新 \(f.string(from: ratioUpdatedAt)) · 中转站实时"
+            return "倍率已更新 \(f.string(from: ratioUpdatedAt)) · 中转站实时" + suffix
         }
-        return "倍率 · 中转站实时"
+        return "倍率 · 中转站实时" + suffix
     }
 
     var body: some View {
@@ -5704,8 +5513,6 @@ struct ModelPickerView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
-                    RatioBadge(ratio: store.currentConfig.currentRatio,
-                               family: family)
                 }
                 .padding(.top, 8)
                 ratioStatusBar
@@ -5726,13 +5533,16 @@ struct ModelPickerView: View {
                             selected: model == store.currentModel,
                             family: family,
                             ratio: store.currentConfig.ratio(for: model),
-                            selectedBadge: "当前") {
+                            selectedBadge: "默认") {
                             store.selectModel(model)
-                            onClose()
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42) {
+                                onClose()
+                            }
                         }
                         .equatable()
                     }
                 }
+                imageSection
                 thinkingCard
             }
             .padding(.horizontal, 20)
@@ -5753,6 +5563,8 @@ struct ModelPickerView: View {
         .onAppear {
             effortSelection = store.currentThinkingEffort
             refreshFiltered()
+            store.refreshSettingsFromCloud()
+            Task { await store.fetchImageModels() }
             // 打开选模型就实时查询模型列表 + 倍率（不耗对话额度），
             // 避免倍率变了主人不知情；已选模型不被覆盖
             if store.currentConfig.isConfigured {
@@ -5764,66 +5576,62 @@ struct ModelPickerView: View {
         .onChange(of: store.currentModel) { _, _ in refreshFiltered() }
     }
 
-    /// 思考强度玻璃卡（当前这家单独保存同步；默认 = 不指定、模型自己定。
+    /// 作图模型区：全部版本完整显示+适合标签+当前打钩，
+    /// 点选设为当前/默认并预填「画一张」（与真实版一致）
+    @ViewBuilder
+    private var imageSection: some View {
+        if let hit = store.imageOwner {
+            let x = hit.config
+            let models = x.models.isEmpty ? [x.model] : x.models
+            let ownerName = hit.owner == "single" ? "单 API"
+                : (AIFamily(rawValue: hit.owner)?.nickname ?? hit.owner)
+            Text("🖼️ 生图模型 · \(ownerName) · 共 \(models.count) 个")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.primary)
+                .padding(.top, 10)
+            ForEach(models, id: \.self) { model in
+                ModelRowCard(model: model,
+                             selected: model == x.model,
+                             family: AIFamily(rawValue: hit.owner) ?? family,
+                             ratio: x.ratio(for: model),
+                             selectedBadge: "当前") {
+                    store.setImageModel(model)
+                    store.composerPrefill = "画一张"
+                    onClose()
+                }
+                .equatable()
+            }
+        }
+    }
+
+    /// 思考强度（当前这家单独保存同步；默认 = 不指定、模型自己定。
     /// 已实证不支持的模型选低/中/高直接拦截：胶囊弹回原档 + 页内
     /// 液态玻璃悬浮提示，不静默不生效、不假装生效）
     private var thinkingCard: some View {
-        GlassCard(family: family, cornerRadius: 22) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 7) {
-                    Image(systemName: "brain.head.profile")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(family.readableTint)
-                    Text("思考强度")
-                        .font(.app(.subheadline, weight: .bold))
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 0)
-                    DeliveryCapsule(
-                        text: effortSelection?.label ?? "默认",
-                        systemImage: "sparkles", family: family)
-                }
-                ThinkingEffortCapsules(selection: effortSelection, family: family) { newValue in
-                    if store.setThinkingEffort(newValue) {
-                        effortSelection = newValue
-                    } else {
-                        effortSelection = store.currentThinkingEffort
-                        showLocalToast("当前模型不支持调整思考强度")
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            Text("思考强度")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(.primary)
+            ThinkingEffortCapsules(selection: effortSelection, family: family) { newValue in
+                if store.setThinkingEffort(newValue) {
+                    effortSelection = newValue
+                } else {
+                    effortSelection = store.currentThinkingEffort
+                    showLocalToast("当前模型不支持调整思考强度")
                 }
             }
         }
+        .padding(.top, 10)
     }
-
     private var emptyState: some View {
-        GlassCard(family: family, cornerRadius: 24) {
-            VStack(spacing: 12) {
-                Image(systemName: detecting ? "antenna.radiowaves.left.and.right" : "cpu")
-                    .font(.system(size: 36, weight: .semibold))
-                    .foregroundStyle(family.readableTint)
-                Text(search.isEmpty ? "暂无模型" : "没有找到模型")
-                    .font(.app(.headline, weight: .bold))
-                    .foregroundStyle(.primary)
-                Text(!search.isEmpty
-                     ? "换个关键词试试"
-                     : (store.currentConfig.isConfigured
-                        ? (detecting ? "正在读取模型列表…" : "点右上角刷新，重新读取模型列表")
-                        : "先在设置里填好接口地址和密钥"))
-                    .font(.app(.subheadline))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                if detecting {
-                    ProgressView()
-                } else if store.currentConfig.isConfigured, search.isEmpty {
-                    LiquidGlassPrimaryButton(title: "读取模型",
-                                             systemImage: "arrow.clockwise",
-                                             family: family) { detect() }
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-        }
+        Text(search.isEmpty
+             ? (detecting ? "正在读取模型列表…" : "暂无模型")
+             : "没有找到模型")
+            .font(.system(size: 14))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 24)
     }
-
     /// 页内液态玻璃悬浮提示，约 2 秒自动消失
     private func showLocalToast(_ text: String) {
         toast = text
@@ -5859,33 +5667,34 @@ struct ModelPickerView: View {
     }
 }
 
-// MARK: - 设置（原生 insetGrouped List）
+// MARK: - 设置（草图右侧滑入页 + 玻璃卡片分组）
 
 struct SettingsView: View {
     @EnvironmentObject private var store: ChatStore
     /// 返回聊天页（草图 .page 右侧滑入全屏页，非半全屏 sheet）
     let onClose: () -> Void
     @AppStorage("appearanceMode") private var appearanceMode = "system"
+    /// 设置子页走草图 .page 右侧滑入叠在设置页上，
+    /// 不用 NavigationLink 系统推入（旧组件感来源）
+    private enum Route: Equatable { case account; case provider(AIFamily?) }
+    @State private var route: Route? = nil
 
     // 草图 settingsPage：page-head 返回钮+居中标题 + 玻璃卡片分组，
     // 不用 insetGrouped List/系统导航标题/半全屏 sheet
     var body: some View {
-        NavigationStack {
+        ZStack {
             ZStack {
                 AmbientBackground(family: store.selectedFamily)
                 VStack(spacing: 0) {
-                    // NavigationStack 已让出状态栏安全区，这里只留
-                    // 小间距；旧版再加 52 顶部空白翻倍（主人截图）
                     SketchPageHeader(title: "设置",
                                      family: store.selectedFamily,
-                                     topPadding: 8,
                                      onBack: onClose)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 14) {
                             accountCard
                             modeCard
+                            thinkingCard
                             appearanceCard
-                            providersCard
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 14)
@@ -5893,9 +5702,22 @@ struct SettingsView: View {
                     }
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            if route == .account {
+                SketchPage { AccountView { route = nil } }.zIndex(2)
+            }
+            if case .provider(let family) = route {
+                SketchPage {
+                    ProviderEditView(family: family) { route = nil }
+                }.zIndex(2)
+            }
         }
+        .animation(.spring(response: 0.40, dampingFraction: 0.90), value: route)
         .tint(store.selectedFamily.readableTint)
+        .onAppear {
+            // 打开设置先拉云端，后台刚填的生图等配置直接读到
+            store.refreshSettingsFromCloud()
+            Task { await store.fetchImageModels() }
+        }
     }
 
     private func card<Content: View>(_ title: String,
@@ -5912,18 +5734,14 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-            shape.fill(.regularMaterial)
-            shape.fill(LinearGradient(
-                colors: [store.selectedFamily.primary.opacity(0.14),
-                         LiquidGlass.solid.opacity(0.55)],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
+            shape.fill(LiquidGlass.panel)
             shape.fill(LinearGradient(
                 colors: [Color.white.opacity(0.28), Color.clear],
-                startPoint: .top, endPoint: .center))
+                startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.14)))
         }
         .overlay {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+                .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
         }
         .shadow(color: Color.black.opacity(0.10), radius: 12, y: 5)
     }
@@ -5939,180 +5757,222 @@ struct SettingsView: View {
     }
 
     private var accountCard: some View {
-        card("账号云同步") {
+        Group {
             if store.isLoggedIn {
-                infoRow("账号", store.username)
-                if !store.syncStatus.isEmpty { infoRow("同步", store.syncStatus) }
-                infoRow("我的数据",
-                        "\(store.visibleConversations.count) 段对话 · \(store.messageCount) 条消息 · \(store.artifactCount) 个产物")
-                Button {
-                    Task { await store.syncNow() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.isSyncing { ProgressView().controlSize(.small) }
-                        Text(store.isSyncing ? "同步中…" : "立即同步")
-                            .font(.app(.body, weight: .semibold))
+                HStack(spacing: 13) {
+                    FamilyAvatar(family: store.selectedFamily, size: 54)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(store.username)
+                            .font(.system(size: 18, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Text("● 已登录")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.green)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
+                    Spacer(minLength: 0)
+                    Button { store.logout() } label: {
+                        Text("退出")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 16)
+                            .frame(height: 38)
+                            .background { Capsule().fill(LiquidGlass.glass) }
+                            .overlay { Capsule().strokeBorder(LiquidGlass.glassBorder, lineWidth: 1) }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
-                .disabled(store.isSyncing)
-                Button("退出登录", role: .destructive) { store.logout() }
-                    .font(.app(.body))
-                    .padding(.vertical, 10)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    shape.fill(LiquidGlass.panel)
+                    shape.fill(LinearGradient(
+                        colors: [Color.white.opacity(0.28), Color.clear],
+                        startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.14)))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
+                }
             } else {
-                if !store.syncStatus.isEmpty {
-                    Label(store.syncStatus, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.app(.subheadline))
-                        .padding(.vertical, 10)
-                }
-                NavigationLink {
-                    AccountView()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "person.crop.circle")
-                        Text("登录 / 注册").font(.app(.body, weight: .semibold))
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                card("账号云同步") {
+                    if !store.syncStatus.isEmpty {
+                        Text(store.syncStatus)
+                            .foregroundStyle(.secondary)
+                            .font(.app(.subheadline))
+                            .padding(.vertical, 10)
                     }
-                    .padding(.vertical, 12)
-                    .contentShape(Rectangle())
+                    Button { route = .account } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.crop.circle")
+                            Text("登录 / 注册").font(.app(.body, weight: .semibold))
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 12)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
     }
 
     private var modeCard: some View {
-        card("模式") {
+        card("API 模式") {
             SketchSeg(options: ["单 API", "多 API"],
                       selectedIndex: store.mode == .single ? 0 : 1,
                       family: store.selectedFamily) { index in
                 store.setMode(index == 0 ? .single : .multi)
+                store.showToast(index == 0 ? "已切换单 API" : "已切换多 API")
             }
             .padding(.vertical, 10)
-            Text(store.mode == .single
-                 ? "单 API：一个中转站，实时读取模型列表切换。"
-                 : "多 API：八家各填各的，聊天页顶部切换。")
-                .font(.app(.footnote)).foregroundStyle(.secondary)
-                .padding(.bottom, 10)
+            if store.mode == .single {
+                Button { route = .provider(nil) } label: {
+                    providerRow(family: nil, config: store.single)
+                }
+                .buttonStyle(.plain)
+                imageLines
+            } else {
+                ForEach(AIFamily.allCases) { family in
+                    Button { route = .provider(family) } label: {
+                        providerRow(family: family,
+                                    config: store.providers[family] ?? ProviderConfig())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    /// 单 API 时已配置生图行（全部版本，当前打钩）
+    @ViewBuilder
+    private var imageLines: some View {
+        if let hit = store.imageOwner {
+            let x = hit.config
+            let models = x.models.isEmpty ? [x.model] : x.models
+            Text("🖼️ 生图模型 \(dispModel(x.model))"
+                 + (x.ratioGroup.isEmpty ? "" : " · \(x.ratioGroup)")
+                 + (x.ratio.map { " · 倍率 \(ProviderConfig.ratioText($0))" } ?? "")
+                 + (models.count > 1
+                    ? "\n全部 \(models.count) 个：" + models.map {
+                        dispModel($0) + ($0 == x.model ? " ✓" : "") }.joined(separator: "、")
+                    : ""))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
+        }
+    }
+
+    private var thinkingCard: some View {
+        card("\(store.selectedFamily.nickname) 思考强度") {
+            ThinkingEffortCapsules(selection: store.currentThinkingEffort,
+                                   family: store.selectedFamily) { newValue in
+                if !store.setThinkingEffort(newValue) {
+                    store.showToast("当前模型不支持调整思考强度")
+                }
+            }
+            .padding(.vertical, 10)
         }
     }
 
     private var appearanceCard: some View {
         card("外观") {
-            SketchSeg(options: ["跟随系统", "浅色", "深色"],
-                      selectedIndex: appearanceMode == "light" ? 1
-                          : appearanceMode == "dark" ? 2 : 0,
+            SketchSeg(options: ["深色液态玻璃", "浅色液态玻璃"],
+                      selectedIndex: appearanceMode == "light" ? 1 : 0,
                       family: store.selectedFamily) { index in
-                appearanceMode = ["system", "light", "dark"][index]
+                appearanceMode = index == 0 ? "dark" : "light"
             }
             .padding(.vertical, 10)
         }
     }
 
-    private var providersCard: some View {
-        card(store.mode == .single ? "中转站" : "八家 AI") {
-            if store.mode == .single {
-                NavigationLink {
-                    ProviderEditView(family: nil)
-                } label: {
-                    providerRow(family: nil, config: store.single)
-                }
-                .buttonStyle(.plain)
-            } else {
-                ForEach(AIFamily.allCases) { family in
-                    NavigationLink {
-                        ProviderEditView(family: family)
-                    } label: {
-                        providerRow(family: family,
-                                    config: store.providers[family] ?? ProviderConfig())
-                    }
-                    .buttonStyle(.plain)
-                    if family != AIFamily.allCases.last {
-                        Divider().opacity(0.4).padding(.leading, 48)
-                    }
-                }
-            }
-        }
-    }
-
     private func providerRow(family: AIFamily?, config: ProviderConfig) -> some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .top, spacing: 12) {
             if let family {
-                FamilyAvatar(family: family, size: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(family.nickname)
-                            .font(.app(.body, weight: .medium))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text(family.originalName)
-                            .font(.app(.caption2))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                    if config.model.isEmpty {
-                        Text("未选模型")
-                            .font(.app(.caption))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ModelNameView(model: config.model, family: family,
-                                      fontSize: 12, flat: true, compact: true)
-                    }
-                }
+                FamilyAvatar(family: family, size: 44)
             } else {
                 Image(systemName: "server.rack")
                     .font(.title3)
                     .foregroundStyle(.tint)
-                    .frame(width: 36, height: 36)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("中转站").font(.app(.body, weight: .medium))
-                    if config.model.isEmpty {
-                        Text("未选模型")
-                            .font(.app(.caption))
+                    .frame(width: 44, height: 44)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(family?.nickname ?? "中转站")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let family {
+                        Text(family.originalName)
+                            .font(.system(size: 12))
                             .foregroundStyle(.secondary)
-                    } else {
-                        ModelNameView(model: config.model,
-                                      family: AIFamily.matching(modelID: config.model),
-                                      fontSize: 12, flat: true, compact: true)
+                            .lineLimit(1)
                     }
+                    if config.isConfigured {
+                        Circle().fill(.green).frame(width: 9, height: 9)
+                    }
+                }
+                Text(subLine(config))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let desc = config.ratioGroupDescription, !desc.isEmpty {
+                    Text((config.ratioGroup.isEmpty ? "" : config.ratioGroup + " · ")
+                         + "中转站描述：" + desc)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let x = config.extra?.image, !x.model.isEmpty {
+                    let models = x.models.isEmpty ? [x.model] : x.models
+                    Text("🖼️ 生图模型 \(dispModel(x.model))"
+                         + (x.ratioGroup.isEmpty ? "" : " · \(x.ratioGroup)")
+                         + (x.ratio.map { " · 倍率 \(ProviderConfig.ratioText($0))" } ?? "")
+                         + (models.count > 1
+                            ? "\n全部 \(models.count) 个：" + models.map {
+                                dispModel($0) + ($0 == x.model ? " ✓" : "") }
+                                .joined(separator: "、")
+                            : ""))
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 0)
-            if config.isConfigured {
-                RatioBadge(ratio: config.currentRatio, family: family, compact: true)
-            }
-            if config.isConfigured {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .accessibilityLabel("已配置")
-            } else {
-                Text("未配置")
-                    .font(.app(.caption))
-                    .foregroundStyle(.secondary)
-            }
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+                .padding(.top, 14)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 11)
+        .contentShape(Rectangle())
+    }
+
+    private func subLine(_ config: ProviderConfig) -> String {
+        let model = config.model.isEmpty ? "未选模型" : dispModel(config.model)
+        let effort = config.thinkingEffort?.label ?? "默认"
+        let ratio = config.currentRatio.map { ProviderConfig.ratioText($0) } ?? "未知"
+        return "\(model) · 思考 \(effort) · 倍率 \(ratio)"
     }
 }
 
-// MARK: - 每家 API 编辑（原生 Form；保存前校验，不对不保存）
+// MARK: - 每家 API 编辑（草图底窗/子页；保存前校验，不对不保存）
 
 struct ProviderEditView: View {
     @EnvironmentObject private var store: ChatStore
-    @Environment(\.dismiss) private var dismiss
     let family: AIFamily?   // nil = 单 API 中转站
     /// 长按 AI 直接弹出的底部玻璃窗形态（草图 apiSheet）；
     /// 从设置页推入时为 false，走 page-head 返回
     var isSheet = false
-    /// 底部玻璃窗关闭回调（保存成功后关窗）；推入形态用 dismiss 返回
+    /// 关闭回调：底窗形态关窗、设置子页形态退回设置页，
+    /// 都走草图控件，不用系统 dismiss 推入/弹出
     var onClose: () -> Void = {}
+    @State private var showModelChoice = false
 
     @State private var baseUrl = ""
     @State private var apiKey = ""
@@ -6121,6 +5981,8 @@ struct ProviderEditView: View {
     @State private var models: [String] = []
     @State private var ratios: [String: Double]? = nil
     @State private var storedRatio: Double? = nil
+    @State private var groupDescription = ""
+    @State private var groupName = ""
     private var currentRatio: Double? {
         if let r = ratios?[model], r > 0 { return r }
         return storedRatio
@@ -6153,7 +6015,7 @@ struct ProviderEditView: View {
             VStack(spacing: 0) {
                 if !isSheet {
                     SketchPageHeader(title: title, family: glassFamily,
-                                     onBack: { dismiss() })
+                                     onBack: onClose)
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -6171,12 +6033,11 @@ struct ProviderEditView: View {
                                             .foregroundStyle(.secondary)
                                     }
                                 }
-                                Text("API 设置")
+                                Text("API 设置 · 保存前校验")
                                     .font(.app(.subheadline))
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
-                            RatioBadge(ratio: currentRatio, family: glassFamily)
                         }
                         .padding(.top, 8)
                         interfaceCard
@@ -6190,7 +6051,6 @@ struct ProviderEditView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .toolbar(.hidden, for: .navigationBar)
             .onAppear(perform: loadOnce)
             if !saveError.isEmpty {
                 LiquidGlassDialog(
@@ -6239,167 +6099,111 @@ struct ProviderEditView: View {
         }
     }
 
+    private func fieldLabel(_ text: String) -> some View {
+        Text(text).font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.secondary)
+    }
+
     private var interfaceCard: some View {
-        GlassCard(family: glassFamily) {
-            VStack(alignment: .leading, spacing: 12) {
-                sectionTitle("接口", systemImage: "link")
-                GlassTextField(prompt: "接口地址，如 https://…/v1",
-                               text: $baseUrl, family: glassFamily,
-                               keyboard: .URL)
-                GlassTextField(
-                    prompt: savedConfig.apiKey.isEmpty ? "API 密钥" : "已保存，留空不改",
-                    text: $apiKey, family: glassFamily, secure: true)
+        VStack(alignment: .leading, spacing: 10) {
+            fieldLabel("接口地址")
+            GlassTextField(prompt: "https://…",
+                           text: $baseUrl, family: glassFamily,
+                           keyboard: .URL)
+            fieldLabel("密钥")
+            GlassTextField(
+                prompt: savedConfig.apiKey.isEmpty ? "填密钥" : "已保存",
+                text: $apiKey, family: glassFamily, secure: true)
+            if !groupName.isEmpty || !groupDescription.isEmpty {
+                Text((groupName.isEmpty ? "" : groupName + " · ")
+                     + (groupDescription.isEmpty ? "" : "中转站描述：" + groupDescription))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let x = savedConfig.extra?.image, !x.model.isEmpty {
+                let ms = x.models.isEmpty ? [x.model] : x.models
+                Text("🖼️ 生图模型 \(dispModel(x.model))"
+                     + (x.ratioGroup.isEmpty ? "" : " · \(x.ratioGroup)")
+                     + (x.ratio.map { " · 倍率 \(ProviderConfig.ratioText($0))" } ?? "")
+                     + (ms.count > 1
+                        ? "\n全部 \(ms.count) 个：" + ms.map {
+                            dispModel($0) + ($0 == x.model ? " ✓" : "") }
+                            .joined(separator: "、")
+                        : ""))
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
 
     private var modelCard: some View {
-        GlassCard(family: glassFamily) {
-            VStack(alignment: .leading, spacing: 12) {
-                sectionTitle("模型", systemImage: "cpu")
-                Button { detect() } label: {
-                    HStack(spacing: 8) {
-                        if busy {
-                            ProgressView().controlSize(.small)
-                            Text("校验中…")
-                        } else {
-                            Image(systemName: "antenna.radiowaves.left.and.right")
-                            Text("检测模型")
-                        }
-                    }
-                    .font(.app(.body, weight: .bold))
-                    .foregroundStyle(glassFamily.onTint)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(LinearGradient(
-                                colors: [glassFamily.primary, glassFamily.secondary],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(LinearGradient(
-                                colors: [Color.white.opacity(0.30), Color.clear],
-                                startPoint: .top, endPoint: .center))
-                    }
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.9)
-                    }
-                    .shadow(color: glassFamily.primary.opacity(0.32), radius: 9, y: 4)
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .disabled(busy || baseUrl.isEmpty)
-                .opacity(busy || baseUrl.isEmpty ? 0.50 : 1)
-
-                if !status.isEmpty {
-                    Label(status, systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                        .font(.app(.subheadline, weight: .semibold))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !models.isEmpty {
-                    NavigationLink {
-                        ModelChoiceList(models: models, selected: $model,
-                                        family: glassFamily,
-                                        ratios: ratios,
-                                        storedRatio: storedRatio,
-                                        headerTopPadding: isSheet ? 8 : 52)
-                    } label: {
-                        defaultModelRow(showChevron: true)
-                    }
-                    .buttonStyle(.plain)
-                } else if !model.isEmpty {
-                    defaultModelRow(showChevron: false)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            fieldLabel("默认模型")
+            Button { detect() } label: {
                 HStack(spacing: 8) {
-                    Text("自动读取倍率")
-                        .font(.app(.subheadline, weight: .semibold))
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 0)
-                    RatioBadge(ratio: currentRatio, family: glassFamily)
+                    if busy {
+                        GlassSpinner(size: 16)
+                        Text("检测中…")
+                    } else {
+                        Text(models.isEmpty ? "检测模型" : "重新检测")
+                    }
                 }
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(glassFamily.readableTint)
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .background {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(glassFamily.primary.opacity(0.10))
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(glassFamily.readableTint.opacity(0.55),
+                                      style: StrokeStyle(lineWidth: 1.2, dash: [6, 5]))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             }
-        }
-    }
+            .buttonStyle(.plain)
+            .disabled(busy)
+            .opacity(busy ? 0.6 : 1)
 
-    private func defaultModelRow(showChevron: Bool) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(LinearGradient(
-                        colors: [glassFamily.primary, glassFamily.secondary],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 40, height: 40)
-                Image(systemName: "sparkles")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(glassFamily.onTint)
+            if !status.isEmpty {
+                Text(status)
+                    .foregroundStyle(status.contains("成功") || status == "已保存"
+                                     ? Color.green : Color.red)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .overlay { Circle().strokeBorder(Color.white.opacity(0.60), lineWidth: 0.9) }
-            .shadow(color: glassFamily.primary.opacity(0.35), radius: 7, y: 3)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("默认模型")
-                    .font(.app(.footnote, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                if model.isEmpty {
-                    Text("未选")
-                        .font(.app(.body, weight: .bold))
-                        .foregroundStyle(.primary)
-                } else {
-                    ModelNameView(model: model, family: glassFamily, fontSize: 16)
+            if !models.isEmpty {
+                ForEach(models, id: \.self) { m in
+                    ModelRowCard(model: m, selected: m == model,
+                                 family: glassFamily,
+                                 ratio: ratios?[m] ?? (m == model ? storedRatio : nil),
+                                 selectedBadge: "默认") {
+                        model = m
+                    }
+                    .equatable()
                 }
-            }
-            Spacer(minLength: 0)
-            if !model.isEmpty {
-                DeliveryCapsule(text: "默认", systemImage: "checkmark",
-                                family: glassFamily)
-            }
-            if showChevron {
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(.secondary.opacity(0.65))
+            } else if !model.isEmpty {
+                ModelRowCard(model: model, selected: true,
+                             family: glassFamily, ratio: currentRatio,
+                             selectedBadge: "默认") {}
+                    .equatable()
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-            shape.fill(.regularMaterial)
-            shape.fill(LiquidGlass.solid)
-            shape.fill(LinearGradient(
-                colors: [glassFamily.primary.opacity(0.16), Color.clear],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(glassFamily.readableTint.opacity(0.45), lineWidth: 0.9)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var thinkingCard: some View {
-        GlassCard(family: glassFamily) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 7) {
-                    Image(systemName: "brain.head.profile")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(glassFamily.readableTint)
-                    Text("思考强度")
-                        .font(.app(.subheadline, weight: .bold))
-                        .foregroundStyle(.primary)
-                    Spacer(minLength: 0)
-                    DeliveryCapsule(text: thinkingEffort?.label ?? "默认",
-                                    systemImage: "sparkles", family: glassFamily)
-                }
-                ThinkingEffortCapsules(selection: thinkingEffort,
-                                       family: glassFamily) { newValue in
-                    // 已实证不支持的模型选低/中/高直接拦截提示，
-                    // 胶囊弹回原档，不保存假生效的强度
-                    if newValue != nil, draftThinkingUnsupported {
-                        showLocalToast("当前模型不支持调整思考强度")
-                    } else {
-                        thinkingEffort = newValue
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            fieldLabel("思考强度")
+            ThinkingEffortCapsules(selection: thinkingEffort,
+                                   family: glassFamily) { newValue in
+                if newValue != nil, draftThinkingUnsupported {
+                    showLocalToast("当前模型不支持调整思考强度")
+                } else {
+                    thinkingEffort = newValue
                 }
             }
         }
@@ -6409,7 +6213,7 @@ struct ProviderEditView: View {
         Button { save() } label: {
             HStack(spacing: 8) {
                 if busy {
-                    ProgressView().controlSize(.small)
+                    GlassSpinner(size: 16)
                     Text("校验中…")
                 } else {
                     Image(systemName: "checkmark.circle.fill")
@@ -6438,8 +6242,8 @@ struct ProviderEditView: View {
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
-        .disabled(busy || baseUrl.isEmpty)
-        .opacity(busy || baseUrl.isEmpty ? 0.50 : 1)
+        .disabled(busy)
+        .opacity(busy ? 0.6 : 1)
     }
 
     /// 页内液态玻璃悬浮提示，约 2 秒自动消失
@@ -6456,6 +6260,8 @@ struct ProviderEditView: View {
     private func loadOnce() {
         guard !loaded else { return }
         loaded = true
+        store.refreshSettingsFromCloud()
+        Task { await store.fetchImageModels() }
         let cfg = savedConfig
         baseUrl = cfg.baseUrl
         model = cfg.model
@@ -6468,6 +6274,8 @@ struct ProviderEditView: View {
         models = cfg.models
         ratios = cfg.ratios
         storedRatio = cfg.currentRatio
+        groupDescription = cfg.ratioGroupDescription ?? ""
+        groupName = cfg.ratioGroup
         // 密钥不回填明文，留空表示不改
     }
 
@@ -6480,10 +6288,15 @@ struct ProviderEditView: View {
         cfg.models = models
         cfg.ratios = ratios
         cfg.ratio = currentRatio
+        cfg.ratioGroupDescription = groupDescription.isEmpty ? nil : groupDescription
+        cfg.ratioGroup = groupName
         return cfg
     }
 
     private func detect() {
+        guard !baseUrl.trimmingCharacters(in: .whitespaces).isEmpty else {
+            showLocalToast("先填接口地址"); return
+        }
         busy = true
         status = ""
         let modelAtStart = model
@@ -6492,13 +6305,15 @@ struct ProviderEditView: View {
                 models = cfg.models
                 ratios = cfg.ratios
                 storedRatio = cfg.currentRatio
+                groupDescription = cfg.ratioGroupDescription ?? ""
+                groupName = cfg.ratioGroup
                 // 读取期间刚改的选择不被覆盖；没改过且当前选择不在列表里才用读到的默认
                 if model == modelAtStart, model.isEmpty || !cfg.models.contains(model) {
                     model = cfg.model
                 }
                 status = "对接成功 ✓ 读到\(cfg.models.count)个模型"
             } else {
-                saveError = store.errorMessage.isEmpty ? "接口校验不通过" : store.errorMessage
+                status = store.errorMessage.isEmpty ? "接口校验不通过" : store.errorMessage
             }
             busy = false
         }
@@ -6515,7 +6330,7 @@ struct ProviderEditView: View {
         }
         let cfg = draftConfig()
         guard cfg.isConfigured else {
-            saveError = "接口地址和密钥都要填"
+            showLocalToast("接口地址和密钥都要填")
             return
         }
         busy = true
@@ -6527,7 +6342,9 @@ struct ProviderEditView: View {
                 else { store.saveSingle(final) }
                 status = "已保存"
                 busy = false
-                if isSheet { onClose() } else { dismiss() }
+                showLocalToast("已保存")
+                try? await Task.sleep(nanoseconds: 450_000_000)
+                onClose()
             } else {
                 saveError = store.errorMessage.isEmpty ? "接口校验不通过，未保存" : store.errorMessage
                 busy = false
@@ -6542,12 +6359,11 @@ struct ModelChoiceList: View {
     var family: AIFamily? = nil
     var ratios: [String: Double]? = nil
     var storedRatio: Double? = nil
-    var headerTopPadding: CGFloat = 52
+    var onClose: () -> Void = {}
     private func ratio(for model: String) -> Double? {
         if let r = ratios?[model], r > 0 { return r }
         return model == selected ? storedRatio : nil
     }
-    @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var filteredModels: [String] = []
 
@@ -6566,12 +6382,9 @@ struct ModelChoiceList: View {
     }
 
     var body: some View {
-        ZStack {
-            AmbientBackground(family: glassFamily)
-            VStack(spacing: 0) {
-                SketchPageHeader(title: "选择默认模型", family: glassFamily,
-                                 topPadding: headerTopPadding,
-                                 onBack: { dismiss() })
+        // 草图底窗内容：sheet-head + 搜索 + 模型行，
+        // 不再是系统推入页（无导航栏/氛围整页底）
+        VStack(spacing: 0) {
                 ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 13) {
@@ -6616,7 +6429,7 @@ struct ModelChoiceList: View {
                                 ratio: ratio(for: model),
                                 selectedBadge: "默认") {
                                 selected = model
-                                dismiss()
+                                onClose()
                             }
                             .equatable()
                         }
@@ -6626,9 +6439,7 @@ struct ModelChoiceList: View {
                 .padding(.bottom, 30)
                 }
                 .scrollDismissesKeyboard(.interactively)
-            }
         }
-        .toolbar(.hidden, for: .navigationBar)
         .tint(glassFamily.readableTint)
         .onAppear { refreshFiltered() }
         .onChange(of: search) { _, _ in refreshFiltered() }
@@ -6636,11 +6447,11 @@ struct ModelChoiceList: View {
     }
 }
 
-// MARK: - 登录 / 注册（原生 Form，只提示最少几位 + ✓/✕）
+// MARK: - 登录 / 注册（草图子页，只提示最少几位 + ✓/✕）
 
 struct AccountView: View {
     @EnvironmentObject private var store: ChatStore
-    @Environment(\.dismiss) private var dismiss
+    var onClose: () -> Void = {}
     @State private var isRegister = false
     @State private var username = ""
     @State private var password = ""
@@ -6657,7 +6468,7 @@ struct AccountView: View {
             VStack(spacing: 0) {
                 SketchPageHeader(title: "账号云同步",
                                  family: store.selectedFamily,
-                                 onBack: { dismiss() })
+                                 onBack: onClose)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         GlassCard(family: store.selectedFamily, cornerRadius: 22) {
@@ -6693,7 +6504,7 @@ struct AccountView: View {
                         }
                         Button { submit() } label: {
                             HStack(spacing: 8) {
-                                if busy { ProgressView().controlSize(.small) }
+                                if busy { GlassSpinner(size: 16) }
                                 Text(busy ? (isRegister ? "注册中…" : "登录中…")
                                           : (isRegister ? "注册" : "登录"))
                             }
@@ -6727,7 +6538,6 @@ struct AccountView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
         .tint(store.selectedFamily.readableTint)
     }
 
@@ -6748,19 +6558,24 @@ struct AccountView: View {
                                       username: username.trimmingCharacters(in: .whitespaces),
                                       password: password)
             busy = false
-            if ok { dismiss() }
+            if ok { onClose() }
             else { error = store.errorMessage.isEmpty ? "操作失败，请重试" : store.errorMessage }
         }
     }
 }
 
-// MARK: - 全部产物（专属产物页：对话界面顶栏一键直达）
+// MARK: - 全部产物（草图 productsPage 逐项对齐）
 //
-// 与网页后台 ai.vivo50.vip 产物页同一套：类型导航可拖动筛选、
-// HTML 用 WKWebView 直接运行、图片看大图、视频/音频直接播、
-// 代码折叠展开、标题完整显示、每张卡标注交付者外号 + 模型、
-// 完全相同代码去重（收集口径见 Models.collectArtifacts：
-// 本地 + 云同步全部历史、回收站对话不算、只收 AI 交付）。
+// 草图规格（index.html .filter-row/.prod-grid/.prod-card）：
+// 页头「全部产物 · N 件」；筛选行居中换行、chip 高 38 无图标、
+// 数量是小字不是胶囊徽标；产物双列网格 gap 16、最大宽 398 居中；
+// 卡圆角 22 panel 底，顶部缩略图高 172 家族色渐变，信息区
+// padding 13：标题 15.5 粗体最小高 44、交付者头像 22 + 外号原名
+// 12.5 次色、类型胶囊 + 文件大小、全宽「全屏」渐变钮高 42。
+// 旧版单列大卡（交付标题栏 + 内嵌 460 高网页预览 + 一排操作钮）
+// 是草图之前的样子，主人 2027-01-02 明确说不对，已整段换掉：
+// 列表里不再建 WKWebView/播放器（也是掉帧大头），点缩略图或
+// 「全屏」进全屏查看：HTML/代码默认代码、顶部切预览；媒体播放/保存。
 
 struct ArtifactsView: View {
     @EnvironmentObject private var store: ChatStore
@@ -6770,9 +6585,8 @@ struct ArtifactsView: View {
     @State private var items: [Artifact]? = nil
     /// 类型筛选：nil = 全部
     @State private var filter: ArtifactKind? = nil
-    /// 派生数据只在 items/filter 变化时算一次存起来：旧版 kindCounts
-    /// 与 shown 是计算属性，body 每重绘一次（store 任何字段变化
-    /// 都会触发）就全表 filter 两遍，产物越多滚动越卡。
+    /// 派生数据只在 items/filter 变化时算一次存起来，不在 body
+    /// 每重绘时全表 filter（产物越多滚动越卡）
     @State private var kindCounts: [ArtifactKind: Int] = [:]
     @State private var shown: [Artifact] = []
 
@@ -6786,161 +6600,172 @@ struct ArtifactsView: View {
             shown = items ?? []
         }
     }
-    private func count(of kind: ArtifactKind?, in counts: [ArtifactKind: Int]) -> Int {
+    private func count(of kind: ArtifactKind?) -> Int {
         guard let kind else { return items?.count ?? 0 }
-        return counts[kind] ?? 0
+        return kindCounts[kind] ?? 0
     }
 
     var body: some View {
         ZStack {
             AmbientBackground(family: store.selectedFamily)
             VStack(spacing: 0) {
-            SketchPageHeader(
-                title: items.map { "全部产物 \($0.count)" } ?? "全部产物",
-                family: store.selectedFamily, onBack: onClose)
-            Group {
-                if items == nil {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("正在收集产物…")
-                            .font(.app(.subheadline))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if items?.isEmpty == true {
-                    SketchEmptyState(
-                        title: "还没有产物",
-                        systemImage: "square.stack.3d.up",
-                        message: "AI 交付的代码、网页、图片、视频、音频和文件会出现在这里",
-                        family: store.selectedFamily)
+                SketchPageHeader(
+                    title: "全部产物",
+                    titleSuffix: items.map { "· \($0.count) 件" },
+                    family: store.selectedFamily, onBack: onClose)
+                Group {
+                    if items == nil {
+                        VStack(spacing: 12) {
+                            GlassSpinner(size: 22)
+                            Text("正在收集产物…")
+                                .font(.app(.subheadline))
+                                .foregroundStyle(.secondary)
+                        }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    // 整体布局重设计（2027-01-01）：类型导航固定在
-                    // 标题栏下方一整条（不再混在列表里左对齐漂移），
-                    // 产物卡单列居中、统一 16 边距与卡宽，手机上
-                    // 左右严格对称；大屏内容封顶 560 居中不拉散。
-                    VStack(spacing: 0) {
-                        typeNav
+                    } else if items?.isEmpty == true {
+                        SketchEmptyState(
+                            title: "还没有产物",
+                            systemImage: "square.stack.3d.up",
+                            message: "AI 交付的代码、网页、图片、视频、音频和文件会出现在这里",
+                            family: store.selectedFamily)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        // 草图 .page-body：padding 14 16 34，筛选行和
+                        // 网格都在滚动区里（筛选随列表一起滚）
                         ScrollView {
-                            LazyVStack(alignment: .center, spacing: 16) {
+                            VStack(spacing: 0) {
+                                filterRow
                                 if shown.isEmpty {
                                     SketchEmptyState(
                                         title: "该类型暂无产物",
-                                        systemImage: filter?.systemImage ?? "square.stack.3d.up",
+                                        systemImage: filter?.systemImage
+                                            ?? "square.stack.3d.up",
                                         family: store.selectedFamily)
                                         .padding(.top, 40)
-                                        .frame(maxWidth: .infinity, alignment: .center)
+                                        .frame(maxWidth: .infinity,
+                                               alignment: .center)
                                 } else {
-                                    ForEach(shown) { artifact in
-                                        ArtifactCard(artifact: artifact)
-                                            .equatable()
-                                            .frame(maxWidth: .infinity, alignment: .center)
+                                    // 草图 .prod-grid：双列、gap 16、
+                                    // max-width 398 居中
+                                    LazyVGrid(
+                                        columns: [
+                                            GridItem(.flexible(), spacing: 16),
+                                            GridItem(.flexible(), spacing: 16),
+                                        ],
+                                        alignment: .center, spacing: 16) {
+                                        ForEach(shown) { artifact in
+                                            ArtifactCard(artifact: artifact)
+                                                .equatable()
+                                        }
                                     }
+                                    .frame(maxWidth: 398)
+                                    .frame(maxWidth: .infinity,
+                                           alignment: .center)
                                 }
                             }
+                            .padding(.top, 14)
                             .padding(.horizontal, 16)
                             .padding(.bottom, 34)
-                            .frame(maxWidth: AppLayout.contentMaxWidth)
-                            .frame(maxWidth: .infinity, alignment: .center)
                         }
-                        .refreshable {
-                            // 下拉先拉云端合并，再强制重新收集，看到的是最新全量
-                            await store.syncNow(manual: false)
-                            items = await store.artifacts(force: true)
-                            recomputeDerived()
-                        }
+
                     }
                 }
             }
-            }
         }
         .tint(store.selectedFamily.readableTint)
-        // 打开时收集一次；对话指纹变了（新交付/同步合并/删除）自动刷新，
-        // 收集在后台线程，不卡打开动画和滚动
         .task(id: store.artifactsFingerprint) {
             items = await store.artifacts()
             recomputeDerived()
-            if let filter, count(of: filter, in: kindCounts) == 0 {
-                self.filter = nil
-                recomputeDerived()
-            }
         }
         .onChange(of: filter) { _, _ in recomputeDerived() }
     }
 
-    /// 类型筛选行（草图 filter-row：居中横排、gap 8、下边距 16，
-    /// 无整条容器底；类型多时横向可拖，全部 + 有产物的类型带数量）
-    private var typeNav: some View {
-        let counts = kindCounts
-        let present = ArtifactKind.allCases.filter { (counts[$0] ?? 0) > 0 }
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                typeChip(kind: nil, counts: counts)
-                ForEach(present) { kind in
-                    typeChip(kind: kind, counts: counts)
-                }
+    /// 草图 .filter-row：flex 居中换行 gap 8、下边距 16；
+    /// 全部 + 六类都在（草图 FILTERS 定版，数量为 0 也显示）
+    private var filterRow: some View {
+        FlowLayout(spacing: 8, lineSpacing: 8) {
+            filterChip(kind: nil)
+            ForEach(ArtifactKind.allCases) { kind in
+                filterChip(kind: kind)
             }
-            .padding(.horizontal, 16)
-            .containerRelativeFrame(.horizontal, alignment: .center)
         }
-        .padding(.top, 14)
+        .frame(maxWidth: .infinity, alignment: .center)
         .padding(.bottom, 16)
     }
 
-    private func typeChip(kind: ArtifactKind?,
-                          counts: [ArtifactKind: Int]) -> some View {
+    /// 草图 .filter-chip：高 38、左右 padding 15、圆角 19、
+    /// 14 粗体、无图标，数量是 opacity .65 的小字
+    private func filterChip(kind: ArtifactKind?) -> some View {
         let selected = filter == kind
         let family = store.selectedFamily
         return Button {
             withAnimation(.easeInOut(duration: 0.2)) { filter = kind }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: kind?.systemImage ?? "sparkles")
-                    .font(.footnote.weight(.semibold))
-                Text(kind?.label ?? "全部")
+            HStack(spacing: 4) {
+                Text(kind?.sketchLabel ?? "全部")
                     .font(.system(size: 14, weight: .semibold))
-                Text("\(count(of: kind, in: counts))")
-                    .font(.app(.caption, weight: .bold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 1)
-                    .background(
-                        selected ? Color.white.opacity(0.28) : LiquidGlass.solidMuted,
-                        in: Capsule())
+                Text("\(count(of: kind))")
+                    .font(.system(size: 11))
+                    .opacity(0.65)
             }
-            .foregroundStyle(selected ? family.onTint : Color.primary)
+            .foregroundStyle(selected ? Color.white : Color.primary)
             .padding(.horizontal, 15)
             .frame(height: 38)
             .background {
                 if selected {
                     Capsule().fill(LinearGradient(
                         colors: [family.primary, family.secondary],
-                        startPoint: .leading, endPoint: .trailing))
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
                     Capsule().fill(LinearGradient(
-                        colors: [Color.white.opacity(0.28), Color.clear],
+                        colors: [Color.white.opacity(0.5), Color.clear],
                         startPoint: .top, endPoint: .center))
                 } else {
-                    Capsule().fill(LiquidGlass.solidStrong)
+                    Capsule().fill(LiquidGlass.glass)
                 }
             }
             .overlay {
                 Capsule().strokeBorder(
-                    selected ? Color.white.opacity(0.45) : LiquidGlass.edge,
-                    lineWidth: 0.8)
+                    selected ? Color.clear : LiquidGlass.glassBorder,
+                    lineWidth: 1)
             }
-            .shadow(color: selected ? family.primary.opacity(0.28) : .clear,
-                    radius: 5, y: 2)
+            .shadow(color: selected ? Color.black.opacity(0.25) : .clear,
+                    radius: 10, y: 4)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(kind?.label ?? "全部")，\(count(of: kind, in: counts)) 个")
+        .accessibilityLabel("\(kind?.sketchLabel ?? "全部")，\(count(of: kind)) 个")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
 
-/// 产物卡：标题完整、交付者外号 + 模型、类型徽标、预览、操作
+extension ArtifactKind {
+    /// 草图 FILTERS/type-chip 文案（HTML 不是「HTML 网页」）
+    var sketchLabel: String {
+        switch self {
+        case .html: return "HTML"
+        case .image: return "图片"
+        case .video: return "视频"
+        case .audio: return "音频"
+        case .code: return "代码"
+        case .file: return "文件"
+        }
+    }
+    /// 草图 prodThumb 大图标（audio/code/file 为 40px 线条图，
+    /// .big-ico 放大到 58；HTML 在草图是场景插画，原生用地球）
+    var thumbSystemImage: String {
+        switch self {
+        case .html: return "globe"
+        case .image: return "photo"
+        case .video: return "play.fill"
+        case .audio: return "waveform"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .file: return "doc"
+        }
+    }
+}
+
+/// 草图 .prod-card：缩略图 172 + 信息区，点缩略图/全屏进全屏查看
 struct ArtifactCard: View, Equatable {
-    /// 只比身份字段：产物没变就不重绘整卡（含内嵌网页/代码预览），
-    /// 也不逐字比对整份代码字符串
     static func == (a: ArtifactCard, b: ArtifactCard) -> Bool {
         a.artifact.id == b.artifact.id
             && a.artifact.title == b.artifact.title
@@ -6948,118 +6773,209 @@ struct ArtifactCard: View, Equatable {
             && a.artifact.kind == b.artifact.kind
             && a.artifact.code?.utf8.count == b.artifact.code?.utf8.count
             && a.artifact.url == b.artifact.url
+            && a.artifact.byteCount == b.artifact.byteCount
     }
     let artifact: Artifact
-    /// 行数/字符数/日期只算一次：以前每次重绘都把整份代码切分计数
-    private let cachedLineCount: Int
-    private let cachedCharCount: Int
-    private let cachedDateText: String
-
-    init(artifact: Artifact) {
-        self.artifact = artifact
-        // 行数/字符数收集产物时已在后台算好存进 Artifact；
-        // 以前每次构造卡片（列表每次重绘）都把整份代码重扫一遍
-        self.cachedLineCount = artifact.cachedLineCount
-        self.cachedCharCount = artifact.cachedCharCount
-        // 日期文本缓存：卡片每次构造都跑 DateFormatter 是列表
-        // 滚动的隐藏成本（格式化比布局还贵），同分钟直接命中
-        if artifact.createdAt > 0 {
-            let key = Int(artifact.createdAt / 60000)
-            if let hit = Self.dateTextCache[key] {
-                self.cachedDateText = hit
-            } else {
-                let text = Self.dateFormatter.string(
-                    from: Date(timeIntervalSince1970: artifact.createdAt / 1000))
-                Self.dateTextCache[key] = text
-                self.cachedDateText = text
-            }
-        } else {
-            self.cachedDateText = ""
-        }
-    }
-
-    @State private var expanded = false      // 代码折叠展开
-    @State private var showSource = false    // HTML 预览/源码切换
-    @State private var showFull = false      // 全屏（HTML/大图/视频/代码）
-    @State private var copied = false
+    @State private var showFull = false
+    /// 链接类产物大小实时查 HEAD，查不到不显示、不编造
+    @State private var remoteBytes = 0
 
     private var family: AIFamily? { artifact.family }
-    private var accent: Color { family?.readableTint ?? Color(.systemGray) }
-    private var primary: Color { family?.tint ?? Color(.systemGray) }
+    private var primary: Color { family?.primary ?? Color(.systemGray) }
     private var secondary: Color { family?.secondary ?? Color(.systemGray4) }
-
-    private static var dateTextCache: [Int: String] = [:]
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "M月d日 HH:mm"
-        return formatter
-    }()
-
-    private var dateText: String { cachedDateText }
-
-    var body: some View {
-        // 卡片整体加高（草图定版）：内衬与间距加大，预览区更高
-        VStack(alignment: .center, spacing: 16) {
-            header
-                .frame(maxWidth: .infinity, alignment: .leading)
-            preview
-                .frame(maxWidth: .infinity, alignment: .center)
-            actions
-                .frame(maxWidth: .infinity, alignment: .center)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .center)
-        .liquidGlass(family: family, cornerRadius: AppLayout.cardRadius, strong: true)
-        .fullScreenCover(isPresented: $showFull) { fullscreen }
+    private var sizeText: String {
+        let bytes = artifact.byteCount > 0 ? artifact.byteCount : remoteBytes
+        return bytes > 0 ? fmtFileSize(bytes) : ""
     }
 
-    // MARK: 卡头（交付标题栏两排自适应 + 交付者）
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // 与气泡/全屏同一套：宽时一排，窄时第一排标题完整、
-            // 第二排类型/行数/日期胶囊，不再一排挤不开截断
-            DeliveryHeader(
-                title: artifact.title,
-                typeText: badgeText,
-                typeIcon: artifact.kind.systemImage,
-                metaText: artifact.code != nil
-                    ? "\(cachedLineCount) 行 · \(cachedCharCount) 字符 · \(fmtFileSize(artifact.byteCount))"
-                    : nil,
-                family: family,
-                titleFont: .system(size: 16.5, weight: .bold),
-                stacked: true) {
-                if !dateText.isEmpty {
-                    DeliveryCapsule(text: dateText, systemImage: "clock",
-                                    family: family, filled: false)
-                }
+    var body: some View {
+        VStack(spacing: 0) {
+            thumb
+            info
+            Spacer(minLength: 0)
+        }
+        // 双列同排等高（草图 grid stretch），内容靠上
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(LiquidGlass.panel)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
+        }
+        .overlay(alignment: .top) {
+            // 草图 inset 0 1px 0 rgba(255,255,255,.28) 内高光
+            LinearGradient(colors: [Color.white.opacity(0.28), Color.clear],
+                           startPoint: .top, endPoint: .center)
+                .frame(height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 22,
+                                            style: .continuous))
+                .allowsHitTesting(false)
+        }
+        .shadow(color: Color.black.opacity(0.2), radius: 15, y: 6)
+        .sketchViewer(isPresented: $showFull) { fullscreen }
+        .task(id: artifact.url?.absoluteString ?? "") {
+            guard artifact.byteCount <= 0, let url = artifact.url else { return }
+            if let hit = FileSizeCache.shared.cached(url) {
+                remoteBytes = hit
+            } else if let got = await FileSizeCache.shared.size(for: url) {
+                remoteBytes = got
             }
-            HStack(alignment: .center, spacing: 8) {
-                MessageFamilyAvatar(family: family, size: 26)
-                VStack(alignment: .leading, spacing: 2) {
-                    // 交付者外号 + 模型美化名（固定身份，谁交付显示谁）
-                    HStack(spacing: 5) {
-                        Text(family?.nickname ?? "AI")
-                            .font(.app(.subheadline, weight: .semibold))
-                            .foregroundStyle(accent)
-                        if let model = artifact.model, !model.isEmpty {
-                            ModelNameView(model: model, family: family,
-                                          fontSize: 12.5, flat: true, compact: true)
-                        }
-                    }
-                    if artifact.code == nil {
-                        FileSizeChip(url: artifact.url, family: family)
-                    }
-                    if !artifact.conversationTitle.isEmpty {
-                        Text(artifact.conversationTitle)
-                            .font(.app(.caption))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+        }
+    }
+
+    /// 草图 .prod-thumb：高 172、家族色 155deg 渐变
+    /// （主色 42% → 次色 16%），图片 contain、视频 cover
+    private var thumb: some View {
+        ZStack {
+            LinearGradient(
+                colors: [primary.opacity(0.42), secondary.opacity(0.16)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            switch artifact.kind {
+            case .image:
+                if let url = artifact.url {
+                    DownsampledRemoteImage(url: url, maxPixel: 560,
+                                           placeholderHeight: 172)
+                        .frame(height: 172)
+                } else {
+                    bigIcon
+                }
+            case .video:
+                if let url = artifact.url {
+                    VideoThumbImage(url: url)
+                } else {
+                    bigIcon
+                }
+            default:
+                bigIcon
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 172)
+        .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture { showFull = true }
+        .accessibilityLabel("\(artifact.title)，点开全屏查看")
+    }
+
+    private var bigIcon: some View {
+        Image(systemName: artifact.kind.thumbSystemImage)
+            .font(.system(size: 52, weight: .light))
+            .foregroundStyle(Color.white.opacity(0.92))
+    }
+
+    /// 草图 .prod-info：padding 13 13 14
+    private var info: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // .prod-title 15.5 粗体、行高 1.42、最小高 44，完整显示
+            Text(artifact.title)
+                .font(.system(size: 15.5, weight: .bold))
+                .lineSpacing(15.5 * 0.42)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44,
+                       alignment: .topLeading)
+            // .prod-by：头像 22 + 外号 原名，12.5 次色，单行
+            HStack(spacing: 6) {
+                MessageFamilyAvatar(family: family, size: 22)
+                Text(byText)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+            // .prod-meta：类型胶囊 + 文件大小
+            HStack(spacing: 8) {
+                Text(artifact.kind.sketchLabel)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3)
+                    .background(
+                        LinearGradient(colors: [primary, secondary],
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing),
+                        in: RoundedRectangle(cornerRadius: 9,
+                                             style: .continuous))
+                if !sizeText.isEmpty {
+                    Text(sizeText)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
+            .padding(.top, 10)
+            // .prod-full：全宽高 42、圆角 13、家族色渐变
+            Button { showFull = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .bold))
+                    Text("全屏")
+                        .font(.system(size: 13.5, weight: .bold))
+                }
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(
+                    LinearGradient(colors: [primary, secondary],
+                                   startPoint: .topLeading,
+                                   endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 13,
+                                         style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 13,
+                                               style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .accessibilityLabel("全屏查看\(artifact.title)")
+        }
+        .padding(.horizontal, 13)
+        .padding(.top, 13)
+        .padding(.bottom, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var byText: String {
+        guard let family else { return "AI" }
+        return "\(family.nickname) \(family.originalName)"
+    }
+
+    // MARK: 全屏查看（草图 viewer：全部产物无页签默认看预览、纯代码看代码，媒体播放/保存）
+
+    @ViewBuilder
+    private var fullscreen: some View {
+        switch artifact.kind {
+        case .html:
+            CodePreviewViewer(title: artifact.title,
+                              code: artifact.code ?? "",
+                              html: artifact.code, url: artifact.url,
+                              family: family, typeText: badgeText) {
+                showFull = false
+            }
+        case .image:
+            if let url = artifact.url {
+                ZoomableImageView(url: url, family: family,
+                                  byteCount: artifact.byteCount) {
+                    showFull = false
+                }
+            }
+        case .video:
+            if let url = artifact.url {
+                ZoomableVideoView(url: url, family: family,
+                                  byteCount: artifact.byteCount) {
+                    showFull = false
+                }
+            }
+        case .code:
+            CodePreviewViewer(title: artifact.title,
+                              code: artifact.code ?? "",
+                              family: family, typeText: badgeText) {
+                showFull = false
+            }
+        case .audio, .file:
+            ArtifactSimpleViewer(artifact: artifact) { showFull = false }
         }
     }
 
@@ -7071,279 +6987,164 @@ struct ArtifactCard: View, Equatable {
         }
         return artifact.kind.label
     }
+}
 
-    // MARK: 预览（HTML 直接运行 / 图片 / 视频 / 音频 / 代码折叠 / 文件）
+/// 视频缩略图：只抽一帧封面图缓存，不在列表里建播放器
+/// （草图是静音循环视频；原生列表多播放器是掉帧大头，
+/// 点开全屏才播，右下角时长胶囊与草图一致）
+struct VideoThumbImage: View {
+    let url: URL
+    @State private var image: UIImage? = nil
+    @State private var durationText = ""
 
-    @ViewBuilder
-    private var preview: some View {
-        switch artifact.kind {
-        case .html:
-            if showSource, let code = artifact.code {
-                foldedCode(code)
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 172)
+                    .clipped()
             } else {
-                // 卡片内 WKWebView 直接运行动画/脚本（延迟创建 + 复用池，
-                // 快速滑动不白建网页进程）；关网页自身滚动让产物列表能滑，
-                // 全屏打开后滚动和捏合放大都恢复。预览区上方是独立标题栏，
-                // 宿主不叠加覆盖，交付页顶部完整露出。
-                DeferredWebPreview(html: artifact.code ?? "", url: artifact.url,
-                                   family: family, height: 460)
+                Image(systemName: "play.fill")
+                    .font(.system(size: 44, weight: .light))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 172)
             }
-        case .image:
-            if let url = artifact.url {
-                DownsampledRemoteImage(url: url, maxPixel: 1020, placeholderHeight: 240)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .frame(maxHeight: 420)
-                .background(LiquidGlass.solidMuted)
-                .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
+            Text(durationText.isEmpty ? "▶" : "▶ \(durationText)")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background(Color(red: 8/255, green: 8/255, blue: 20/255)
+                    .opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay {
-                    RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                        .strokeBorder(LiquidGlass.edge, lineWidth: 0.8)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
                 }
-                .onTapGesture { showFull = true }
-                .accessibilityLabel("图片，点开看大图")
+                .padding(9)
+        }
+        .task(id: url.absoluteString) {
+            if let hit = Self.cache[url.absoluteString] {
+                image = hit.0
+                durationText = hit.1
+                return
             }
-        case .video:
-            if let url = artifact.url {
-                // 自制液态玻璃播放器（与对话卡/全屏同一套）
-                LiquidGlassVideoPlayer(url: url, family: family)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .frame(height: 300)
+            let asset = AVURLAsset(url: url)
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 560, height: 560)
+            var thumb: UIImage? = nil
+            if let cg = try? await generator.image(
+                at: CMTime(seconds: 0.5, preferredTimescale: 600)).image {
+                thumb = UIImage(cgImage: cg)
             }
-        case .audio:
-            if let url = artifact.url {
-                AudioWaveformPlayer(url: url, title: artifact.title, family: family)
+            var dur = ""
+            if let seconds = try? await asset.load(.duration).seconds,
+               seconds.isFinite, seconds > 0 {
+                let total = Int(seconds.rounded())
+                dur = String(format: "%d:%02d", total / 60, total % 60)
             }
-        case .code:
-            if let code = artifact.code {
-                foldedCode(code)
-            }
-        case .file:
-            if let url = artifact.url {
-                HStack(spacing: 12) {
-                    Image(systemName: artifact.lang.lowercased() == "pdf"
-                          ? "doc.richtext" : "shippingbox")
-                        .font(.system(size: 30))
-                        .foregroundStyle(accent)
-                    VStack(alignment: .leading, spacing: 2) {
+            Self.cache[url.absoluteString] = (thumb, dur)
+            image = thumb
+            durationText = dur
+        }
+    }
+
+    private static var cache: [String: (UIImage?, String)] = [:]
+}
+
+/// 音频/文件全屏（草图 viewer：音频波形播放 + 下载，
+/// 文件玻璃卡 + 下载；保存与下载只保留一个按钮）
+struct ArtifactSimpleViewer: View {
+    let artifact: Artifact
+    let onClose: () -> Void
+    @EnvironmentObject private var store: ChatStore
+
+    var body: some View {
+        ZStack {
+            AmbientBackground(family: artifact.family ?? store.selectedFamily)
+            VStack(spacing: 16) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
                         Text(artifact.title)
-                            .font(.app(.subheadline, weight: .semibold))
+                            .font(.system(size: 17, weight: .bold))
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(url.absoluteString)
-                            .font(.app(.caption))
+                        Text("\(artifact.family?.nickname ?? "AI") \(artifact.family?.originalName ?? "") 交付")
+                            .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
                     }
                     Spacer(minLength: 0)
+                    LiquidGlassIconButton(systemImage: "xmark",
+                                          family: artifact.family
+                                              ?? store.selectedFamily,
+                                          label: "关闭") { onClose() }
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(LiquidGlass.solidMuted,
-                            in: RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(LiquidGlass.edge, lineWidth: 0.7)
-                }
-            }
-        }
-    }
-
-    /// 代码折叠：默认收起只露一截，展开看更多，全屏看全部。
-    /// 预览只上屏开头一段（收起 3000 字、展开 12000 字），长代码
-    /// 不在列表滚动时整份排版；复制/分享/全屏用的仍是完整代码。
-    private func foldedCode(_ code: String) -> some View {
-        let preview = String(code.prefix(expanded ? 12000 : 3000))
-        return VStack(spacing: 0) {
-            CodeTextView(code: preview, autoFollow: false, initialFollow: false)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(height: expanded ? 420 : 180)
-                .background(LiquidGlass.solidMuted)
-                .overlay(alignment: .bottom) {
-                    if !expanded {
-                        LinearGradient(
-                            colors: [Color.clear, LiquidGlass.solidStrong.opacity(0.85)],
-                            startPoint: .top, endPoint: .bottom)
-                            .frame(height: 40)
-                            .allowsHitTesting(false)
+                if artifact.kind == .audio, let url = artifact.url {
+                    AudioWaveformPlayer(url: url, title: artifact.title,
+                                        family: artifact.family)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: artifact.lang.lowercased() == "pdf"
+                              ? "doc.richtext" : "doc")
+                            .font(.system(size: 44, weight: .light))
+                            .foregroundStyle(artifact.family?.readableTint
+                                             ?? Color.secondary)
+                        if let url = artifact.url {
+                            Text(url.absoluteString)
+                                .font(.app(.caption))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .background(LiquidGlass.panel,
+                                in: RoundedRectangle(cornerRadius: 22,
+                                                     style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .strokeBorder(LiquidGlass.glassBorder, lineWidth: 1)
                     }
                 }
-            Divider()
-            Button {
-                withAnimation(.easeInOut(duration: 0.25)) { expanded.toggle() }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(expanded ? "收起代码" : "展开代码（\(cachedLineCount) 行）")
-                        .font(.app(.footnote, weight: .semibold))
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.weight(.bold))
-                }
-                .foregroundStyle(accent)
-                .frame(maxWidth: .infinity)
-                .frame(height: 40)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-        .clipShape(RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: AppLayout.previewRadius, style: .continuous)
-                .strokeBorder(accent.opacity(0.35), lineWidth: 0.8)
-        }
-    }
-
-    // MARK: 操作
-
-    private var actions: some View {
-        // 主操作独占一整排，次操作两列等宽排布；保存图片/视频与
-        // 下载功能相同，只保留一个「保存/下载」按钮（草图定版）
-        VStack(spacing: 10) {
-            primaryButton
-                .frame(maxWidth: .infinity)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
-                                GridItem(.flexible(), spacing: 10)],
-                      spacing: 10) {
-                if artifact.kind == .html, artifact.code != nil {
-                    ghostButton(showSource ? "预览" : "源码",
-                                systemImage: showSource ? "play.fill"
-                                    : "chevron.left.forwardslash.chevron.right") {
-                        showSource.toggle()
-                    }
-                }
-                if let code = artifact.code {
-                    ghostButton(copied ? "已复制" : "复制",
-                                systemImage: copied ? "checkmark" : "doc.on.doc") {
-                        UIPasteboard.general.string = code
-                        copied = true
-                    }
-                    SaveDownloadButton(code: code, filename: artifact.title,
-                                       family: family)
-                    ShareLink(item: code) { ghostLabel("分享", systemImage: "square.and.arrow.up") }
+                if let url = artifact.url {
+                    if artifact.kind == .file {
+                        Button {
+                            UIApplication.shared.open(url)
+                        } label: {
+                            Text("打开文件")
+                                .font(.app(.subheadline, weight: .semibold))
+                                .foregroundStyle(Color.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    LinearGradient(
+                                        colors: [artifact.family?.primary
+                                                     ?? Color(.systemGray),
+                                                 artifact.family?.secondary
+                                                     ?? Color(.systemGray4)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing),
+                                    in: RoundedRectangle(cornerRadius: 14,
+                                                         style: .continuous))
+                        }
                         .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity)
-                } else if let url = artifact.url {
-                    if artifact.kind != .audio {
-                        SaveDownloadButton(url: url, filename: artifact.title,
-                                           family: family)
                     }
-                    ShareLink(item: url) { ghostLabel("分享", systemImage: "square.and.arrow.up") }
-                        .buttonStyle(.plain)
-                        .frame(maxWidth: .infinity)
+                    SaveDownloadButton(url: url, filename: artifact.title,
+                                       family: artifact.family,
+                                       prominent: artifact.kind == .audio)
                 }
+                Spacer(minLength: 0)
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .center)
-    }
-
-    @ViewBuilder
-    private var primaryButton: some View {
-        switch artifact.kind {
-        case .html:
-            gradientButton("全屏", systemImage: "arrow.up.left.and.arrow.down.right") {
-                showFull = true
-            }
-        case .image:
-            gradientButton("看大图", systemImage: "photo") { showFull = true }
-        case .video:
-            gradientButton("全屏播放", systemImage: "play.fill") { showFull = true }
-        case .audio:
-            // 播放走卡内波形播放器，主按钮是唯一的保存/下载
-            if let url = artifact.url {
-                SaveDownloadButton(url: url, filename: artifact.title,
-                                   family: family, prominent: true)
-            }
-        case .code:
-            gradientButton("全屏查看代码",
-                           systemImage: "arrow.up.left.and.arrow.down.right") {
-                showFull = true
-            }
-        case .file:
-            if let url = artifact.url {
-                gradientButton("打开文件", systemImage: "arrow.up.right") {
-                    UIApplication.shared.open(url)
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 52)
+            .padding(.bottom, 34)
+            .frame(maxWidth: 560)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
     }
-
-    private func gradientButton(_ title: String, systemImage: String,
-                                action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: systemImage)
-                    .font(.footnote.weight(.bold))
-                Text(title).font(.app(.subheadline, weight: .semibold))
-            }
-            .foregroundStyle(family?.onTint ?? Color.white)
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .background {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [primary, secondary],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing))
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [Color.white.opacity(0.28), Color.clear],
-                                         startPoint: .top, endPoint: .center))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func ghostLabel(_ title: String, systemImage: String) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: systemImage)
-                .font(.footnote.weight(.semibold))
-            Text(title).font(.app(.subheadline, weight: .semibold))
-        }
-        .foregroundStyle(.primary)
-        .frame(maxWidth: .infinity)
-        .frame(height: 44)
-        .background(LiquidGlass.solidMuted,
-                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(LiquidGlass.edge, lineWidth: 0.7)
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    }
-
-    private func ghostButton(_ title: String, systemImage: String,
-                             action: @escaping () -> Void) -> some View {
-        Button(action: action) { ghostLabel(title, systemImage: systemImage) }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-    }
-
-    // MARK: 全屏（复用气泡里同一套：HTML 运行可捏合、图片大图捏合、
-    // 视频全屏捏合、代码全屏全选复制）
-
-    @ViewBuilder
-    private var fullscreen: some View {
-        switch artifact.kind {
-        case .html:
-            HTMLPreviewView(title: artifact.title,
-                            html: artifact.code ?? "", url: artifact.url,
-                            family: family, typeText: badgeText)
-        case .image:
-            if let url = artifact.url {
-                ZoomableImageView(url: url, family: family,
-                                  byteCount: artifact.byteCount) { showFull = false }
-            }
-        case .video:
-            if let url = artifact.url {
-                ZoomableVideoView(url: url, family: family,
-                                  byteCount: artifact.byteCount) { showFull = false }
-            }
-        case .code:
-            FullCodeView(title: artifact.title, code: artifact.code ?? "",
-                         family: family, typeText: badgeText)
-        case .audio, .file:
-            EmptyView()
-        }
-    }
-
 }
