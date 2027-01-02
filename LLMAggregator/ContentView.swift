@@ -629,6 +629,73 @@ struct LiquidGlassToast: View {
 }
 
 /// 顶栏圆形玻璃图标按钮（历史/新对话/设置）
+
+// MARK: - 自绘控件（不用系统 ProgressView/Slider 等原生组件观感）
+struct GlassSpinner: View {
+    var size: CGFloat = 18
+    var color: Color = .primary
+    @State private var spin = false
+    var body: some View {
+        Circle()
+            .trim(from: 0.08, to: 0.82)
+            .stroke(color.opacity(0.85), style: StrokeStyle(lineWidth: max(2, size/8), lineCap: .round))
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(spin ? 360 : 0))
+            .animation(.linear(duration: 0.85).repeatForever(autoreverses: false), value: spin)
+            .onAppear { spin = true }
+            .accessibilityLabel("加载中")
+    }
+}
+struct GlassTypingDots: View {
+    var color: Color = .primary
+    @State private var phase = false
+    var body: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().fill(color.opacity(0.75)).frame(width: 7, height: 7)
+                    .offset(y: phase ? -4 : 2)
+                    .animation(.easeInOut(duration: 0.45).repeatForever().delay(Double(i)*0.14), value: phase)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(Capsule().fill(LiquidGlass.solidMuted))
+        .overlay(Capsule().strokeBorder(LiquidGlass.edge, lineWidth: 0.7))
+        .onAppear { phase = true }
+    }
+}
+struct GlassScrubber: View {
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var tint: Color = .white
+    var onEditing: (Bool) -> Void = { _ in }
+    var body: some View {
+        GeometryReader { geo in
+            let w = max(geo.size.width, 1)
+            let frac = range.upperBound > range.lowerBound
+                ? min(max((value - range.lowerBound) / (range.upperBound - range.lowerBound), 0), 1) : 0
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.28)).frame(height: 5)
+                Capsule().fill(LinearGradient(colors: [tint, Color.white.opacity(0.9)], startPoint: .leading, endPoint: .trailing))
+                    .frame(width: max(5, w * frac), height: 5)
+                Circle().fill(Color.white)
+                    .frame(width: 16, height: 16)
+                    .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+                    .offset(x: min(max(w * frac - 8, 0), w - 16))
+            }
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { g in
+                    onEditing(true)
+                    let f = min(max(g.location.x / w, 0), 1)
+                    value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                }
+                .onEnded { _ in onEditing(false) })
+        }
+        .frame(height: 28)
+    }
+}
+
 struct LiquidGlassIconButton: View {
     let systemImage: String
     let family: AIFamily
@@ -1578,9 +1645,8 @@ struct ContentView: View {
         HStack(alignment: .top, spacing: 10) {
             // 生成中头像冻结为这条消息当时的 AI，中途切换不换脸
             MessageFamilyAvatar(family: messages.last?.resolvedFamily, size: 36)
-            ProgressView()
-                .controlSize(.small)
-                .padding(.top, 6)
+            GlassTypingDots(color: (messages.last?.resolvedFamily)?.readableTint ?? .primary)
+                .padding(.top, 2)
             Spacer()
         }
     }
@@ -2442,7 +2508,7 @@ struct SaveDownloadButton: View {
         Button { save() } label: {
             HStack(spacing: 5) {
                 if busy {
-                    ProgressView().controlSize(.small)
+                    GlassSpinner(size: 16)
                 } else {
                     Image(systemName: failed ? "exclamationmark.triangle"
                                       : "arrow.down.circle")
@@ -2635,19 +2701,19 @@ struct LiquidGlassVideoPlayer: View {
             .buttonStyle(.plain)
             .accessibilityLabel(ended ? "重播" : playing ? "暂停" : "播放")
 
-            Slider(value: Binding(
+            GlassScrubber(value: Binding(
                 get: { min(current, max(duration, 0)) },
                 set: { newValue in
                     current = newValue
                     player.seek(to: CMTime(seconds: newValue, preferredTimescale: 600),
                                 toleranceBefore: .zero, toleranceAfter: .zero)
                     if ended, newValue < duration - 0.3 { ended = false }
-                }), in: 0...max(duration, 0.1)) { editing in
+                }), range: 0...max(duration, 0.1),
+                tint: family?.readableTint ?? Color.white) { editing in
                 scrubbing = editing
                 if editing { showControls = true; hideTask?.cancel() }
                 else { scheduleHide() }
             }
-            .tint(family?.readableTint ?? Color.white)
             .accessibilityLabel("播放进度")
 
             Text("\(fmtTime(current)) / \(fmtTime(duration))")
@@ -2916,7 +2982,7 @@ struct DownsampledRemoteImage: View {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, alignment: .center)
             } else {
-                ProgressView()
+                GlassSpinner(size: 22)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .frame(height: placeholderHeight)
             }
@@ -4046,7 +4112,7 @@ struct DeferredWebPreview: View {
                             .font(.app(.footnote, weight: .semibold))
                             .foregroundStyle(.secondary)
                     } else {
-                        ProgressView().controlSize(.small)
+                        GlassSpinner(size: 16)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -6078,7 +6144,7 @@ struct ProviderEditView: View {
             Button { detect() } label: {
                 HStack(spacing: 8) {
                     if busy {
-                        ProgressView().controlSize(.small)
+                        GlassSpinner(size: 16)
                         Text("检测中…")
                     } else {
                         Text(models.isEmpty ? "检测模型" : "重新检测")
@@ -6147,7 +6213,7 @@ struct ProviderEditView: View {
         Button { save() } label: {
             HStack(spacing: 8) {
                 if busy {
-                    ProgressView().controlSize(.small)
+                    GlassSpinner(size: 16)
                     Text("校验中…")
                 } else {
                     Image(systemName: "checkmark.circle.fill")
@@ -6438,7 +6504,7 @@ struct AccountView: View {
                         }
                         Button { submit() } label: {
                             HStack(spacing: 8) {
-                                if busy { ProgressView().controlSize(.small) }
+                                if busy { GlassSpinner(size: 16) }
                                 Text(busy ? (isRegister ? "注册中…" : "登录中…")
                                           : (isRegister ? "注册" : "登录"))
                             }
@@ -6550,7 +6616,7 @@ struct ArtifactsView: View {
                 Group {
                     if items == nil {
                         VStack(spacing: 12) {
-                            ProgressView()
+                            GlassSpinner(size: 22)
                             Text("正在收集产物…")
                                 .font(.app(.subheadline))
                                 .foregroundStyle(.secondary)
