@@ -3,7 +3,7 @@ import UIKit
 import QuartzCore
 
 /// 高刷锁最高：CADisplayLink 以 preferredFrameRateRange
-/// （minimum 80 / preferred 120 / maximum 120）常驻主 RunLoop，
+/// （minimum 80 / maximum 120 / preferred 120）常驻主 RunLoop，
 /// 把 ProMotion 屏幕钉在系统允许的最高档，不让系统在流式输出/
 /// 滚动时自行降到低帧率。配合 Info.plist 的
 /// CADisableMinimumFrameDurationOnPhone=true（解除 iPhone 上
@@ -26,7 +26,7 @@ final class HighRefreshLock {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(
-            minimum: 80, preferred: 120, maximum: 120)
+            minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
