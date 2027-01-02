@@ -17,8 +17,9 @@ private final class ThinkingEffortBox {
 /// 约 16ms 刷一次，等于每秒最多 62 次整页 body 重算 + 当前气泡
 /// 全文重排版 + scrollTo 强制布局，内容越长每刷越贵、还和 120Hz
 /// 滚动抢主线程——这是代码层面的掉帧主因之一，与磨砂渲染无关。
-/// 现在攒够 512 字节立即刷（大块输出不延迟），否则 40ms 合并刷
-/// 一次（每秒最多 25 次）；画质/玻璃/高刷锁都不动，文字上屏
+/// 现在攒够 1024 字节立即刷（大块输出不延迟），否则 80ms 合并刷
+/// 一次（每秒最多约 12 次，草图不掉帧而原生卡的主因是每批
+/// 整页 body + 当前气泡重排版，批频减半直接减半这份开销）；画质/玻璃/高刷锁都不动，文字上屏
 /// 节奏仍连续，滚动帧率不再被刷新任务挤占。
 private final class StreamDeltaBuffer: @unchecked Sendable {
     private let lock = NSLock()
@@ -29,7 +30,7 @@ private final class StreamDeltaBuffer: @unchecked Sendable {
 
     /// 追加一段 delta；scheduleDelayMs 非 nil 表示调用方要安排一次
     /// 延迟刷新（同一批只安排一次，后续 token 只追加不建任务；
-    /// 攒够 512 字节时安排 0ms 立即刷，且只安排一次）。
+    /// 攒够 1024 字节时安排 0ms 立即刷，且只安排一次）。
     /// 目标消息变了先把旧批交出去，避免串到别的消息上。
     func append(_ delta: String, convID: String, msgID: String)
         -> (flushNow: (convID: String, msgID: String, text: String)?,
@@ -43,14 +44,14 @@ private final class StreamDeltaBuffer: @unchecked Sendable {
         }
         target = (convID, msgID)
         text += delta
-        if text.utf8.count >= 512 {
+        if text.utf8.count >= 1024 {
             if immediateScheduled { return (flushNow, nil) }
             immediateScheduled = true
             return (flushNow, 0)
         }
         if scheduled { return (flushNow, nil) }
         scheduled = true
-        return (flushNow, 40)
+        return (flushNow, 80)
     }
 
     /// 取走当前整批（界面刷新/生成收尾时调用）
@@ -90,6 +91,8 @@ final class ChatStore: ObservableObject {
     @Published var loadingFamily: AIFamily? = nil
     @Published var providerStatus: [AIFamily: String] = [:]
     @Published var toastEvent: ToastEvent? = nil
+    /// 选生图模型后预填输入框（如「画一张」），界面消费后清空
+    @Published var composerPrefill = ""
     /// 最近一次检测模型失败原因（手动检测时界面自取显示；后台静默检测不弹提示）
     var lastDetectError = ""
 
@@ -283,10 +286,80 @@ final class ChatStore: ObservableObject {
     }
     var isConfigured: Bool { currentConfig.isConfigured && !currentModel.isEmpty }
 
-    /// 登录账号走服务端 `/api/me/chat` 时，密钥/地址由服务端保存，
-    /// 本机只要求已选模型；游客和本地模式仍要求完整直连配置。
-    var canChat: Bool {
-        isLoggedIn ? !currentModel.isEmpty : isConfigured
+    // MARK: - 生图（其它模型 extra.image，与真实版同一口径）
+
+    /// 当前生图配置：单 API 优先单 API 的，多 API 先当前这家，
+    /// 没填再找任意一家填了的（主人填在龙娘名下切哪家都能画）
+    var imageOwner: (owner: String, config: ExtraModelConfig)? {
+        func pick(_ owner: String, _ cfg: ProviderConfig) -> (String, ExtraModelConfig)? {
+            guard let x = cfg.extra?.image, x.isConfigured else { return nil }
+            return (owner, x)
+        }
+        if mode == .single, let hit = pick("single", single) { return hit }
+        if mode == .multi, let hit = pick(selectedFamily.rawValue,
+                                          providers[selectedFamily] ?? ProviderConfig()) {
+            return hit
+        }
+        if let hit = pick("single", single) { return hit }
+        for f in AIFamily.allCases {
+            if let hit = pick(f.rawValue, providers[f] ?? ProviderConfig()) { return hit }
+        }
+        return nil
+    }
+
+    /// 实时读这把生图 API 的全部模型（provider=<owner>:x:image），
+    /// 列表落回云端设置，下次打开直接显示全部不再只剩选中那一个
+    func fetchImageModels() async {
+        guard isLoggedIn, let hit = imageOwner else { return }
+        guard let got = try? await cloud.detectModels(
+            token: cloudToken, provider: "\(hit.owner):x:image",
+            baseUrl: hit.config.baseUrl, apiKey: hit.config.apiKey),
+              !got.models.isEmpty else { return }
+        func apply(to cfg: inout ProviderConfig) {
+            guard var x = cfg.extra?.image else { return }
+            x.models = got.models
+            if !got.ratios.isEmpty { x.ratios = got.ratios }
+            if let r = got.ratio, r > 0 { x.ratio = r }
+            if !got.group.isEmpty { x.ratioGroup = got.group }
+            if !got.groupDescription.isEmpty { x.ratioGroupDescription = got.groupDescription }
+            if cfg.extra == nil { cfg.extra = ExtraConfigs() }
+            cfg.extra?.image = x
+        }
+        if hit.owner == "single" {
+            apply(to: &single)
+        } else if let f = AIFamily(rawValue: hit.owner) {
+            var p = providers[f] ?? ProviderConfig()
+            apply(to: &p)
+            providers[f] = p
+        }
+        persistAndPush()
+    }
+
+    /// 点选作图模型设为当前/默认并保存同步
+    func setImageModel(_ model: String) {
+        guard let hit = imageOwner else { return }
+        func apply(to cfg: inout ProviderConfig) {
+            guard var x = cfg.extra?.image else { return }
+            x.model = model
+            if let r = x.ratio(for: model) { x.ratio = r }
+            cfg.extra?.image = x
+        }
+        if hit.owner == "single" {
+            apply(to: &single)
+        } else if let f = AIFamily(rawValue: hit.owner) {
+            var p = providers[f] ?? ProviderConfig()
+            apply(to: &p)
+            providers[f] = p
+        }
+        persistAndPush()
+        showToast("生图模型：\(prettyModelText(model))")
+    }
+
+    /// 打开设置/选模型/API 页前先拉一次云端设置，后台刚填的
+    /// 配置不用整页刷新也能读到（真实版 refreshSettingsFromCloud）
+    func refreshSettingsFromCloud() {
+        guard isLoggedIn, !cloudBusy else { return }
+        Task { await syncNow(manual: false) }
     }
 
     var visibleConversations: [Conversation] {
@@ -548,15 +621,21 @@ final class ChatStore: ObservableObject {
             var current = providers[family] ?? ProviderConfig()
             current.models = cfg.models
             if current.model.isEmpty { current.model = cfg.model }
-            current.ratios = cfg.ratios
-            current.ratioGroup = cfg.ratioGroup
+            if let ratios = cfg.ratios, !ratios.isEmpty { current.ratios = ratios }
+            if !cfg.ratioGroup.isEmpty { current.ratioGroup = cfg.ratioGroup }
+            if let desc = cfg.ratioGroupDescription, !desc.isEmpty {
+                current.ratioGroupDescription = desc
+            }
             current.ratio = current.ratio(for: current.model)
             providers[family] = current
         } else {
             single.models = cfg.models
             if single.model.isEmpty { single.model = cfg.model }
-            single.ratios = cfg.ratios
-            single.ratioGroup = cfg.ratioGroup
+            if let ratios = cfg.ratios, !ratios.isEmpty { single.ratios = ratios }
+            if !cfg.ratioGroup.isEmpty { single.ratioGroup = cfg.ratioGroup }
+            if let desc = cfg.ratioGroupDescription, !desc.isEmpty {
+                single.ratioGroupDescription = desc
+            }
             single.ratio = single.ratio(for: single.model)
         }
         persistLocal()
@@ -570,6 +649,7 @@ final class ChatStore: ObservableObject {
         config.thinkingUnsupportedModels = Array(Set(
             (config.thinkingUnsupportedModels ?? [])
                 + (providers[family]?.thinkingUnsupportedModels ?? [])))
+        if config.extra == nil { config.extra = providers[family]?.extra }
         providers[family] = config
         KeychainStore.save(config.apiKey, account: "api-key-\(family.rawValue)")
         persistAndPush()
@@ -580,6 +660,7 @@ final class ChatStore: ObservableObject {
         config.thinkingUnsupportedModels = Array(Set(
             (config.thinkingUnsupportedModels ?? [])
                 + (single.thinkingUnsupportedModels ?? [])))
+        if config.extra == nil { config.extra = single.extra }
         single = config
         KeychainStore.save(config.apiKey, account: "api-key-single")
         persistAndPush()
@@ -599,16 +680,24 @@ final class ChatStore: ObservableObject {
             var list: [String] = []
             var ratios: [String: Double]? = nil
             var group = ""
+            var groupDescription = ""
             if isLoggedIn {
                 do {
                     let got = try await cloud.detectModels(
                         token: cloudToken,
-                        provider: family?.rawValue ?? selectedFamily.rawValue,
+                        provider: family?.rawValue ?? "single",
                         baseUrl: config.baseUrl, apiKey: config.apiKey)
                     if !got.models.isEmpty {
                         list = got.models
                         ratios = got.ratios.isEmpty ? nil : got.ratios
+                        // 单值 ratio 兜底当前模型倍率，不丢弃
+                        if let r = got.ratio, r > 0, !config.model.isEmpty {
+                            var table = ratios ?? [:]
+                            if table[config.model] == nil { table[config.model] = r }
+                            ratios = table
+                        }
                         group = got.group
+                        groupDescription = got.groupDescription
                     }
                 } catch {
                     list = []
@@ -616,13 +705,17 @@ final class ChatStore: ObservableObject {
             }
             if list.isEmpty {
                 list = try await client.listModels(base: config.baseUrl, key: config.apiKey)
-                ratios = nil
-                group = ""
+                // 直连兜底读不到倍率：保留已读到的旧倍率/分组/描述，
+                // 不清掉（真实版查询失败保留旧值只改状态文案）
+                ratios = config.ratios
+                group = config.ratioGroup
+                groupDescription = config.ratioGroupDescription ?? ""
             }
             var cfg = config
             cfg.models = list
             cfg.ratios = ratios
             cfg.ratioGroup = group
+            cfg.ratioGroupDescription = groupDescription
             // 读取期间选择变了：以现在的为准（仅当读的是同一份已保存配置，
             // 编辑页未保存的草稿不套用已保存配置的选择）
             let live = family.map { providers[$0] ?? ProviderConfig() } ?? single
@@ -678,7 +771,27 @@ final class ChatStore: ObservableObject {
         continueMessageID = nil
         persistAndPush()
 
-        guard canChat else {
+        // 生图意图：直接说画什么图就调用设为默认的生图模型；
+        // 带网页/动画/代码的是做交付，不误走生图（与真实版同口径）
+        let imgIntent = trimmed.range(
+            of: "(画|生图|生成|做|来)[^，。]{0,8}(图|图片|图像|壁纸|海报|头像|插画)",
+            options: .regularExpression) != nil
+            && trimmed.range(of: "网页|动画|代码|html|svg|图表|流程图|思维导图",
+                             options: [.regularExpression, .caseInsensitive]) == nil
+        if imgIntent {
+            guard let hit = imageOwner else {
+                showToast("还没填生图模型，去网页后台对应 AI 的「其它模型 · 生图模型」填好再画")
+                return
+            }
+            guard isLoggedIn else {
+                showToast("生图要先登录云端账号哦")
+                return
+            }
+            isSending = true
+            sendTask = Task { await generateImage(convID: convID, prompt: trimmed, hit: hit) }
+            return
+        }
+        guard isConfigured else {
             appendAssistant("还没填接口地址/密钥或没选模型哦，去设置里填好就能聊啦～", to: convID)
             return
         }
@@ -699,6 +812,54 @@ final class ChatStore: ObservableObject {
         // generatingID/generationStartedAt 留给 generate 收尾清：
         // 已用时先无缝变成这条回复的总耗时，不闪没
         persistAndPush()
+    }
+
+    private func generateImage(convID: String, prompt: String,
+                               hit: (owner: String, config: ExtraModelConfig)) async {
+        let family = selectedFamily
+        let msg = ChatMessage(role: .assistant, content: "", partial: true,
+                              family: family, model: hit.config.model,
+                              thinkingEffort: nil, thinkingEffortRecorded: true)
+        let assistantID = msg.id
+        if let i = conversations.firstIndex(where: { $0.id == convID }) {
+            conversations[i].messages.append(msg)
+        }
+        generatingID = assistantID
+        let startedAt = Date()
+        generationStartedAt = startedAt
+        defer {
+            isSending = false
+            generatingID = nil
+            generationStartedAt = nil
+            persistAndPush()
+        }
+        do {
+            let got = try await cloud.generateImage(
+                token: cloudToken,
+                provider: mode == .single ? "single" : family.rawValue,
+                prompt: prompt)
+            if let i = conversations.firstIndex(where: { $0.id == convID }),
+               let j = conversations[i].messages.firstIndex(where: { $0.id == assistantID }) {
+                conversations[i].messages[j].content =
+                    "![\(String(prompt.prefix(60)))](\(got.url))"
+                conversations[i].messages[j].partial = false
+                if !got.model.isEmpty { conversations[i].messages[j].model = got.model }
+                conversations[i].messages[j].durationSeconds =
+                    (Date().timeIntervalSince(startedAt) * 10).rounded() / 10
+                conversations[i].messages[j].actualCost = got.actualCost
+                conversations[i].messages[j].balanceAfter = got.balanceAfter
+                conversations[i].messages[j].costRecorded = true
+                conversations[i].updatedAt = nowMs()
+            }
+        } catch {
+            if let i = conversations.firstIndex(where: { $0.id == convID }),
+               let j = conversations[i].messages.firstIndex(where: { $0.id == assistantID }) {
+                conversations[i].messages[j].content = "生图失败：\(error.localizedDescription)"
+                conversations[i].messages[j].partial = false
+                conversations[i].messages[j].durationSeconds =
+                    (Date().timeIntervalSince(startedAt) * 10).rounded() / 10
+            }
+        }
     }
 
     private func generate(convID: String, continuing: String?) async {
@@ -729,19 +890,13 @@ final class ChatStore: ObservableObject {
                     family = originalFamily
                     // 续写也用原来那家的接口/模型接着写，不让别家顶着旧头像说话
                     if mode == .multi {
-                        if isLoggedIn {
-                            // 服务端计费模式不依赖本机密钥完整；强度等本地 UI
-                            // 状态仍从对应家族配置读，缺失时按默认。
-                            cfg = providers[originalFamily] ?? ProviderConfig()
-                        } else {
-                            guard let p = providers[originalFamily], p.isConfigured else {
-                                continueMessageID = continuing
-                                showToast("\(originalFamily.nickname)的 API 还没填好，续写不了哦")
-                                return
-                            }
-                            cfg = p
+                        guard let p = providers[originalFamily], p.isConfigured else {
+                            continueMessageID = continuing
+                            showToast("\(originalFamily.nickname)的 API 还没填好，续写不了哦")
+                            return
                         }
-                        model = (original.model?.isEmpty == false ? original.model! : cfg.model)
+                        cfg = p
+                        model = (original.model?.isEmpty == false ? original.model! : p.model)
                     } else if let originalModel = original.model, !originalModel.isEmpty {
                         model = originalModel
                     }
@@ -788,52 +943,30 @@ final class ChatStore: ObservableObject {
         let startedAt = Date()
         generationStartedAt = startedAt
 
+        // 回复前读中转站累计实扣/余额，结束后做差得本次真实扣费
+        let usageBefore = await client.usageSnapshot(base: cfg.baseUrl, key: cfg.apiKey)
         var rounds = 0
-        // 服务端计费可能在自动续写时按轮回传 cost：多轮累加；任一轮缺少
-        // 真实金额则整条消息显示「扣费未知」，余额取最后一次回包。
-        var costEvents = 0
-        var costUnknown = false
-        var costSum = 0.0
-        var balanceAfter: Double?
         while rounds < 12 {
             rounds += 1
             let history = buildHistory(convID: convID, assistantID: assistantID, continuing: rounds > 1 || continuing != nil)
             do {
-                let finish: String
-                if isLoggedIn {
-                    let result = try await cloud.streamChat(
-                        token: cloudToken,
-                        provider: generationMode == .single ? "single" : family.rawValue,
-                        model: model,
-                        strength: effortBox.value?.rawValue ?? "default",
-                        messages: Array(history.suffix(40))
-                    ) { [weak self] delta in
-                        self?.appendDelta(delta, convID: convID, msgID: assistantID)
-                    }
-                    finish = result.finish
-                    costEvents += result.costEvents
-                    costUnknown = costUnknown || result.costUnknown
-                    costSum += result.actualCost
-                    if let balance = result.balanceAfter { balanceAfter = balance }
-                } else {
-                    finish = try await client.streamChat(
-                        base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history,
-                        thinkingEffort: effortBox.value,
-                        onThinkingUnsupported: { [weak self] in
-                            // 接口明确拒绝思考参数：后续续写轮次也切回默认，
-                            // 标记该模型不支持、气泡改记默认、明确提示主人
-                            effortBox.value = nil
-                            Task { @MainActor in
-                                guard let self else { return }
-                                self.setMessageThinkingEffort(nil, convID: convID, msgID: assistantID)
-                                self.markThinkingUnsupported(mode: generationMode, family: family,
-                                                             baseUrl: cfg.baseUrl, model: model)
-                                self.showToast("当前模型不支持调整思考强度，已按默认继续")
-                            }
-                        }) { [weak self] delta in
-                            // 只往线程安全缓冲里追加，不逐 token 建主线程任务
-                            self?.appendDelta(delta, convID: convID, msgID: assistantID)
+                let finish = try await client.streamChat(
+                    base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history,
+                    thinkingEffort: effortBox.value,
+                    onThinkingUnsupported: { [weak self] in
+                        // 接口明确拒绝思考参数：后续续写轮次也切回默认，
+                        // 标记该模型不支持、气泡改记默认、明确提示主人
+                        effortBox.value = nil
+                        Task { @MainActor in
+                            guard let self else { return }
+                            self.setMessageThinkingEffort(nil, convID: convID, msgID: assistantID)
+                            self.markThinkingUnsupported(mode: generationMode, family: family,
+                                                         baseUrl: cfg.baseUrl, model: model)
+                            self.showToast("当前模型不支持调整思考强度，已按默认继续")
                         }
+                    }) { [weak self] delta in
+                    // 只往线程安全缓冲里追加，不逐 token 建主线程任务
+                    self?.appendDelta(delta, convID: convID, msgID: assistantID)
                 }
                 // delta 回调在 streamChat 返回前已同步全部送达，
                 // 直接刷出缓冲即可（以前白等 120ms 才收尾）
@@ -871,13 +1004,39 @@ final class ChatStore: ObservableObject {
             let elapsed = Date().timeIntervalSince(startedAt)
             conversations[i].messages[j].durationSeconds =
                 (conversations[i].messages[j].durationSeconds ?? 0) + elapsed
-            if costEvents > 0 {
-                conversations[i].messages[j].costRecorded = true
-                conversations[i].messages[j].actualCost = costUnknown
-                    ? nil
-                    : (costSum * 1e8).rounded() / 1e8
-                conversations[i].messages[j].balanceAfter = balanceAfter
+        }
+        // 本次实扣：回复前后累计 actual_cost 做差（账单晚到短暂重试，
+        // 等不到如实未知不报假 0）；续写在原扣费上累加
+        var usageAfter: APIClient.UsageSnapshot? = nil
+        for attempt in 0..<3 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 800_000_000) }
+            usageAfter = await client.usageSnapshot(base: cfg.baseUrl, key: cfg.apiKey)
+            if let b = usageBefore, let a = usageAfter,
+               let ba = b.actual, let aa = a.actual,
+               aa - ba > 1e-12 || (a.requests ?? 0) > (b.requests ?? 0) { break }
+            if usageBefore == nil || usageAfter == nil { break }
+        }
+        if let i = conversations.firstIndex(where: { $0.id == convID }),
+           let j = conversations[i].messages.firstIndex(where: { $0.id == assistantID }) {
+            var roundCost: Double? = nil
+            if let b = usageBefore, let a = usageAfter {
+                if let ba = b.actual, let aa = a.actual,
+                   aa - ba > 1e-12 || (a.requests ?? 0) > (b.requests ?? 0) {
+                    roundCost = max(aa - ba, 0)
+                } else if let bb = b.balance, let ab = a.balance, bb - ab > 1e-12 {
+                    roundCost = bb - ab
+                }
             }
+            if let roundCost {
+                conversations[i].messages[j].actualCost =
+                    (conversations[i].messages[j].actualCost ?? 0) + roundCost
+            } else if conversations[i].messages[j].actualCost == nil {
+                conversations[i].messages[j].actualCost = nil
+            }
+            if let bal = usageAfter?.balance {
+                conversations[i].messages[j].balanceAfter = bal
+            }
+            conversations[i].messages[j].costRecorded = true
         }
         setPartial(false, convID: convID, msgID: assistantID)
         if let i = conversations.firstIndex(where: { $0.id == convID }) {
@@ -901,7 +1060,7 @@ final class ChatStore: ObservableObject {
     }
 
     // 流式 delta 先进线程安全缓冲、与增量绑定合并刷界面：
-    // 攒够 512 字节立即刷，否则 40ms 合并一次。逐 token 不建
+    // 攒够 1024 字节立即刷，否则 80ms 合并一次。逐 token 不建
     // 主线程任务，刷新只动当前气泡（Equatable/增量缓存见
     // ContentView）。高刷锁 120Hz 不变——锁的是屏幕刷新率，
     // 不是要求文字每 16ms 强制整页重排一次。
@@ -925,7 +1084,7 @@ final class ChatStore: ObservableObject {
         }
     }
 
-    /// 流式落批下标缓存：每批（最快 40ms）不再全表扫对话+消息找位置
+    /// 流式落批下标缓存：每批（最快 80ms）不再全表扫对话+消息找位置
     private var deltaIndexCache: (convID: String, msgID: String, i: Int, j: Int)? = nil
     private func applyDeltaBatch(_ batch: (convID: String, msgID: String, text: String)) {
         if let c = deltaIndexCache, c.convID == batch.convID, c.msgID == batch.msgID,
@@ -1186,6 +1345,54 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    nonisolated private static func extraPayload(_ extra: ExtraConfigs?) -> [String: Any]? {
+        guard let extra, !extra.isEmpty else { return nil }
+        func one(_ x: ExtraModelConfig?) -> [String: Any]? {
+            guard let x else { return nil }
+            var d: [String: Any] = ["baseUrl": x.baseUrl, "apiKey": x.apiKey,
+                                    "model": x.model, "models": x.models]
+            if let r = x.ratio, r > 0 { d["ratio"] = r }
+            if let ratios = x.ratios, !ratios.isEmpty { d["ratios"] = ratios }
+            if !x.ratioGroup.isEmpty { d["ratioGroup"] = x.ratioGroup }
+            if let desc = x.ratioGroupDescription, !desc.isEmpty {
+                d["ratioGroupDescription"] = desc
+            }
+            return d
+        }
+        var out: [String: Any] = [:]
+        if let d = one(extra.image) { out["image"] = d }
+        if let d = one(extra.video) { out["video"] = d }
+        if let d = one(extra.tts) { out["tts"] = d }
+        if let d = one(extra.asr) { out["asr"] = d }
+        return out.isEmpty ? nil : out
+    }
+
+    nonisolated private static func parseExtra(_ raw: Any?) -> ExtraConfigs? {
+        guard let dict = raw as? [String: Any] else { return nil }
+        func one(_ key: String) -> ExtraModelConfig? {
+            guard let v = dict[key] as? [String: Any] else { return nil }
+            var x = ExtraModelConfig()
+            x.baseUrl = (v["baseUrl"] as? String) ?? ""
+            x.apiKey = (v["apiKey"] as? String) ?? ""
+            x.model = (v["model"] as? String) ?? (v["defaultModel"] as? String) ?? ""
+            x.models = (v["models"] as? [String]) ?? []
+            if let r = (v["ratio"] as? NSNumber)?.doubleValue, r > 0 { x.ratio = r }
+            if let rawRatios = v["ratios"] as? [String: Any] {
+                var ratios: [String: Double] = [:]
+                for (k, val) in rawRatios {
+                    if let d = (val as? NSNumber)?.doubleValue, d > 0 { ratios[k] = d }
+                }
+                if !ratios.isEmpty { x.ratios = ratios }
+            }
+            x.ratioGroup = (v["ratioGroup"] as? String) ?? ""
+            x.ratioGroupDescription = v["ratioGroupDescription"] as? String
+            return x
+        }
+        let extra = ExtraConfigs(image: one("image"), video: one("video"),
+                                 tts: one("tts"), asr: one("asr"))
+        return extra.isEmpty ? nil : extra
+    }
+
     nonisolated private static func singlePayload(_ single: ProviderConfig) -> [String: Any] {
         var d: [String: Any] = ["baseUrl": single.baseUrl, "apiKey": single.apiKey,
                                 "model": single.model, "models": single.models,
@@ -1194,6 +1401,8 @@ final class ChatStore: ObservableObject {
         if let r = single.currentRatio { d["ratio"] = r; d["modelRatio"] = r }
         if let ratios = single.ratios, !ratios.isEmpty { d["ratios"] = ratios }
         if !single.ratioGroup.isEmpty { d["ratioGroup"] = single.ratioGroup }
+        if let desc = single.ratioGroupDescription, !desc.isEmpty { d["ratioGroupDescription"] = desc }
+        if let extra = extraPayload(single.extra) { d["extra"] = extra }
         return d
     }
 
@@ -1214,6 +1423,8 @@ final class ChatStore: ObservableObject {
             if let r = p.currentRatio { d["ratio"] = r; d["modelRatio"] = r }
             if let ratios = p.ratios, !ratios.isEmpty { d["ratios"] = ratios }
             if !p.ratioGroup.isEmpty { d["ratioGroup"] = p.ratioGroup }
+            if let desc = p.ratioGroupDescription, !desc.isEmpty { d["ratioGroupDescription"] = desc }
+            if let extra = extraPayload(p.extra) { d["extra"] = extra }
             provs[f.rawValue] = d
         }
         return ["version": 2, "mode": mode.rawValue, "providers": provs,
@@ -1259,6 +1470,8 @@ final class ChatStore: ObservableObject {
                 if !ratios.isEmpty { p.ratios = ratios }
             }
             if let g = v["ratioGroup"] as? String { p.ratioGroup = g }
+            if let desc = v["ratioGroupDescription"] as? String { p.ratioGroupDescription = desc }
+            if let extra = Self.parseExtra(v["extra"]) { p.extra = extra }
             providers[f] = p
             if p.isConfigured { anyConfigured = true }
         }
@@ -1288,10 +1501,16 @@ final class ChatStore: ObservableObject {
                 if !ratios.isEmpty { single.ratios = ratios }
             }
             if let g = s["ratioGroup"] as? String { single.ratioGroup = g }
+            if let desc = s["ratioGroupDescription"] as? String { single.ratioGroupDescription = desc }
+            if let extra = Self.parseExtra(s["extra"]) { single.extra = extra }
         }
         if !modeChangedDuringSync {
-            if anyConfigured { mode = .multi }
-            else if let m = dict["mode"] as? String, let parsed = APIMode(rawValue: m) { mode = parsed }
+            // 以云端 mode 为准：网页/后台切了单 API，iOS 同步不能翻回多 API
+            if let m = dict["mode"] as? String, let parsed = APIMode(rawValue: m) {
+                mode = parsed
+            } else if anyConfigured {
+                mode = .multi
+            }
         }
         // 已配置但模型名/列表缺失的，后台静默补读（只补列表，不覆盖已选模型、不弹提示）
         for f in AIFamily.allCases {
@@ -1321,17 +1540,16 @@ final class ChatStore: ObservableObject {
                         if let family = m.resolvedFamily { md["family"] = family.rawValue }
                         if let model = m.model { md["model"] = model }
                         if let duration = m.durationSeconds { md["durationSeconds"] = duration }
+                        if m.costRecorded == true {
+                            md["costRecorded"] = true
+                            if let c = m.actualCost { md["actualCost"] = c }
+                            if let b = m.balanceAfter { md["balanceAfter"] = b }
+                        }
                         // 实际思考强度随消息同步（"default"=默认）；
                         // 没记录过的旧消息不带字段，同步回来也不编造
                         if m.thinkingEffortRecorded == true {
                             md["thinkingEffort"] = m.thinkingEffort?.rawValue ?? "default"
                             md["thinkingEffortRecorded"] = true
-                        }
-                        if m.costRecorded == true {
-                            md["costRecorded"] = true
-                            // 未知金额按网页语义保留 null/缺省，不能写 0 冒充免费。
-                            if let actualCost = m.actualCost { md["actualCost"] = actualCost }
-                            if let balanceAfter = m.balanceAfter { md["balanceAfter"] = balanceAfter }
                         }
                         if m.isSystemNotice == true { md["isSystemNotice"] = true }
                         return md
@@ -1479,8 +1697,8 @@ final class ChatStore: ObservableObject {
                         ?? localMsg?.actualCost,
                     balanceAfter: (m["balanceAfter"] as? NSNumber)?.doubleValue
                         ?? localMsg?.balanceAfter,
-                    costRecorded: (m["costRecorded"] as? Bool)
-                        ?? localMsg?.costRecorded,
+                    costRecorded: (m["costRecorded"] as? Bool) == true
+                        ? true : localMsg?.costRecorded,
                     isSystemNotice: (m["isSystemNotice"] as? Bool) == true
                         ? true : localMsg?.isSystemNotice)
             }
@@ -1518,51 +1736,25 @@ final class ChatStore: ObservableObject {
                             .sorted { $0.createdAt < $1.createdAt }
                     }
                     conversations[i] = conv
-                } else {
-                    // 本地这份更新或时间持平时，不能整段用云端覆盖；但旧逻辑
-                    // 只纠正家族，会把云端后写入的真实扣费/耗时/思考字段挡在
-                    // 门外（主人已登录却看不到网页端已落账的费用）。这里只对
-                    // 同 ID 消息补本地缺失的元数据，不反向覆盖本地正文。
-                    let cloudByID = Dictionary(
-                        msgs.map { ($0.id, $0) },
-                        uniquingKeysWith: { _, newer in newer })
-                    for j in conversations[i].messages.indices {
-                        guard let cloud = cloudByID[conversations[i].messages[j].id] else { continue }
-                        if conversations[i].messages[j].costRecorded != true,
-                           cloud.costRecorded == true {
-                            conversations[i].messages[j].costRecorded = true
-                            conversations[i].messages[j].actualCost = cloud.actualCost
-                            conversations[i].messages[j].balanceAfter = cloud.balanceAfter
-                        }
-                        if conversations[i].messages[j].durationSeconds == nil,
-                           let duration = cloud.durationSeconds {
-                            conversations[i].messages[j].durationSeconds = duration
-                        }
-                        if conversations[i].messages[j].thinkingEffortRecorded != true,
-                           cloud.thinkingEffortRecorded == true {
-                            conversations[i].messages[j].thinkingEffort = cloud.thinkingEffort
-                            conversations[i].messages[j].thinkingEffortRecorded = true
-                        }
-                    }
-                    if let legacyEvidence {
-                        // 归属纠正也不能被挡在门外：只把同 id 旧回复的头像/标注纠正回云端
-                        // 证据那家，本地正文和新消息原样保留。
-                        // （之前就是这里把纠正挡掉，手机上一直显示大小姐。）
-                        let cloudIDs = Set(conv.messages.map(\.id))
-                        for j in conversations[i].messages.indices
-                        where conversations[i].messages[j].role == .assistant
-                            && cloudIDs.contains(conversations[i].messages[j].id) {
-                            conversations[i].messages[j].family = legacyEvidence
-                            if !cloudConvModel.isEmpty {
-                                conversations[i].messages[j].model = cloudConvModel
-                            }
-                        }
-                        conversations[i].family = legacyEvidence
+                } else if let legacyEvidence {
+                    // 本地这份更新、不能整段被云端覆盖时，归属纠正也不能
+                    // 被挡在门外：只把同 id 旧回复的头像/标注纠正回云端
+                    // 证据那家，本地正文和新消息原样保留。
+                    // （之前就是这里把纠正挡掉，手机上一直显示大小姐。）
+                    let cloudIDs = Set(conv.messages.map(\.id))
+                    for j in conversations[i].messages.indices
+                    where conversations[i].messages[j].role == .assistant
+                        && cloudIDs.contains(conversations[i].messages[j].id) {
+                        conversations[i].messages[j].family = legacyEvidence
                         if !cloudConvModel.isEmpty {
-                            conversations[i].model = cloudConvModel
+                            conversations[i].messages[j].model = cloudConvModel
                         }
-                        conversations[i].titleFamily = legacyEvidence
                     }
+                    conversations[i].family = legacyEvidence
+                    if !cloudConvModel.isEmpty {
+                        conversations[i].model = cloudConvModel
+                    }
+                    conversations[i].titleFamily = legacyEvidence
                 }
             } else {
                 conversations.append(conv)

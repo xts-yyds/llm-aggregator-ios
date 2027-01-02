@@ -103,6 +103,35 @@ struct APIClient {
         return try JSONDecoder().decode(ModelList.self, from: data).data.map(\.id)
     }
 
+    /// 中转站用量快照：累计实扣 actual_cost、请求数、余额。
+    /// 只读查询不耗对话额度；读不到返回 nil，绝不编造扣费。
+    struct UsageSnapshot {
+        var actual: Double?
+        var requests: Double?
+        var balance: Double?
+    }
+    func usageSnapshot(base: String, key: String) async -> UsageSnapshot? {
+        guard let url = try? endpoint(base: base, path: "/v1/usage") else { return nil }
+        var req = request(url: url, key: key)
+        req.timeoutInterval = 8
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        func num(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        let total = ((obj["usage"] as? [String: Any])?["total"] as? [String: Any]) ?? [:]
+        var balance = num(obj["balance"])
+        if balance == nil, let b = obj["balance"] as? [String: Any] {
+            balance = num(b["wallet"]) ?? num(b["remaining"])
+        }
+        if balance == nil { balance = num(obj["remaining"]) }
+        if balance == nil, let q = obj["quota"] as? [String: Any] { balance = num(q["remaining"]) }
+        let snap = UsageSnapshot(actual: num(total["actual_cost"]),
+                                 requests: num(total["requests"]), balance: balance)
+        return (snap.actual == nil && snap.balance == nil) ? nil : snap
+    }
+
     // MARK: - 流式聊天，返回 finish_reason / stop_reason
 
     /// 思考强度参数被拒的明确信号：400 且报错点名 reasoning_effort /
@@ -282,11 +311,12 @@ struct APIClient {
 struct CloudClient {
     static let base = "https://ai.vivo50.vip"
 
-    private func call(path: String, method: String, token: String = "", body: Any? = nil) async throws -> [String: Any] {
+    private func call(path: String, method: String, token: String = "", body: Any? = nil,
+                      timeout: TimeInterval = 30) async throws -> [String: Any] {
         guard let url = URL(string: Self.base + path) else { throw APIError.invalidBaseURL }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 30
+        req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -325,103 +355,13 @@ struct CloudClient {
         _ = try await call(path: "/api/me/\(kind)", method: "PUT", token: token, body: ["data": data])
     }
 
-    /// 服务端计费聊天的一轮 SSE 结果。
-    /// costEvents 为 0 表示这轮没有收到计费事件；任一轮缺少真实金额时，
-    /// 整条消息按网页语义显示「扣费未知」，不用本地倍率估算冒充。
-    struct ChatStreamResult {
-        var finish: String
-        var costEvents: Int
-        var costUnknown: Bool
-        var actualCost: Double
-        var balanceAfter: Double?
-    }
-
-    /// 与网页 `POST /api/me/chat` 对齐：服务端转发并按中转站余额计费，
-    /// 逐行解析 `data: {delta,cost,finish,error}`。
-    func streamChat(token: String, provider: String, model: String,
-                    strength: String, messages: [ChatMessage],
-                    onDelta: @escaping (String) -> Void) async throws -> ChatStreamResult {
-        guard let url = URL(string: Self.base + "/api/me/chat") else {
-            throw APIError.invalidBaseURL
-        }
-        let payload: [String: Any] = [
-            "provider": provider,
-            "model": model,
-            "strength": strength,
-            // 网页只发 user/assistant；续写用的 system 指令也归并成 user，
-            // 避免服务端/中转站对 system 角色处理不一致。
-            "messages": messages.map { msg -> [String: String] in
-                let role = msg.role == .assistant ? "assistant" : "user"
-                return ["role": role, "content": msg.content]
-            }
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 180
-        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Accept", forHTTPHeaderField: "text/event-stream")
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.httpBody = body
-
-        let session = URLSession(configuration: .default)
-        let (bytes, response) = try await session.bytes(for: request)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            var text = ""
-            for try await line in bytes.lines { text += line }
-            throw APIError.http(status: http.statusCode, body: APIClient.extractError(text))
-        }
-
-        var finish = ""
-        var costEvents = 0
-        var costUnknown = false
-        var actualCost = 0.0
-        var balanceAfter: Double?
-
-        for try await line in bytes.lines {
-            guard line.hasPrefix("data:") else { continue }
-            let json = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
-            if json == "[DONE]" { break }
-            guard let data = json.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
-
-            if let delta = obj["delta"] as? String, !delta.isEmpty {
-                onDelta(delta)
-            }
-            if let cost = obj["cost"] as? [String: Any] {
-                costEvents += 1
-                if let value = cost["actualCost"] as? NSNumber {
-                    actualCost += value.doubleValue
-                } else {
-                    costUnknown = true
-                }
-                if let balance = cost["balanceAfter"] as? NSNumber {
-                    balanceAfter = balance.doubleValue
-                }
-            }
-            if let value = obj["finish"] as? String, !value.isEmpty {
-                finish = value
-            }
-            if let error = obj["error"] as? String, !error.isEmpty {
-                throw APIError.message(error)
-            }
-        }
-        return ChatStreamResult(finish: finish,
-                                costEvents: costEvents,
-                                costUnknown: costUnknown,
-                                actualCost: actualCost,
-                                balanceAfter: balanceAfter)
-    }
-
     /// 检测模型 + 实时读倍率（与网页后台/后台 APP 同一接口
     /// POST api/me/models）：服务端用地址/密钥拉模型列表并读
     /// 中转站倍率，只拉列表不耗对话额度。返回每模型倍率表；
     /// 中转站没给倍率时 ratios 为空，界面显示「倍率 未知」不编造。
     func detectModels(token: String, provider: String, baseUrl: String,
                       apiKey: String) async throws
-        -> (models: [String], ratios: [String: Double], ratio: Double?, group: String) {
+        -> (models: [String], ratios: [String: Double], ratio: Double?, group: String, groupDescription: String) {
         let obj = try await call(
             path: "/api/me/models", method: "POST", token: token,
             body: ["provider": provider, "baseUrl": baseUrl, "apiKey": apiKey])
@@ -434,6 +374,24 @@ struct CloudClient {
         }
         let ratio = (obj["ratio"] as? NSNumber)?.doubleValue
         let group = (obj["group"] as? String) ?? ""
-        return (models, ratios, ratio, group)
+        let groupDescription = (obj["group_description"] as? String) ?? ""
+        return (models, ratios, ratio, group, groupDescription)
+    }
+
+    /// 生图：服务端读账号里已保存的 extra.image 转发中转站，
+    /// 密钥不出服务器；返回图片地址（相对路径已拼成完整地址）、
+    /// 实际模型与真实扣费（前后做差，读不到为 nil 不编造）。
+    func generateImage(token: String, provider: String, prompt: String) async throws
+        -> (url: String, model: String, actualCost: Double?, balanceAfter: Double?) {
+        let obj = try await call(
+            path: "/api/me/image", method: "POST", token: token,
+            body: ["provider": provider, "prompt": prompt], timeout: 320)
+        var url = (obj["url"] as? String) ?? ""
+        if url.hasPrefix("/") { url = Self.base + url }
+        guard !url.isEmpty else { throw APIError.emptyReply }
+        let cost = obj["cost"] as? [String: Any]
+        return (url, (obj["model"] as? String) ?? "",
+                (cost?["actualCost"] as? NSNumber)?.doubleValue,
+                (cost?["balanceAfter"] as? NSNumber)?.doubleValue)
     }
 }
