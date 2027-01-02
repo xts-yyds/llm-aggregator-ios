@@ -4456,7 +4456,8 @@ struct WebView: UIViewRepresentable {
         // 画面区与下方控制,下滑时画面 fixed 钉顶常驻(约54%高;sticky 会被短父容器带走),控制在
         // 下面滚动边调边看;左右排版先改上下排;带「画面置顶」小钮
         // 可关。只改交付页内部排版,不设消息通道,仍与 App 隔离。
-        let mobileFit = WKUserScript(source: """(function(){
+        let mobileFit = WKUserScript(source: """
+(function(){
  if(window.__mf)return;window.__mf=1;
  var st=document.createElement('style');
  st.textContent='@media (pointer:coarse){html,body{max-width:100vw;overflow-x:hidden}canvas,svg,video,img{max-width:100%}input,select,textarea{font-size:16px}input[type=range]{min-height:34px;width:100%}button,select{min-height:40px}}';
@@ -4609,7 +4610,8 @@ struct WebView: UIViewRepresentable {
   document.addEventListener('DOMContentLoaded',fit);else fit();
  window.addEventListener('load',fit);
  setTimeout(fit,450);setTimeout(fit,1300);setTimeout(fit,2600);
-})();""",
+})();
+""",
             injectionTime: .atDocumentEnd, forMainFrameOnly: true)
         config.userContentController.addUserScript(mobileFit)
         config.allowsInlineMediaPlayback = true
