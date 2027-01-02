@@ -952,6 +952,22 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 AmbientBackground(family: store.selectedFamily).equatable()
+                // 网页版 .bg-char：右下角 16% 透明的当前 AI 全身立绘，
+                // 仅作氛围层，不拦截触摸、不参与消息布局。
+                Image(store.selectedFamily.assetName)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 230)
+                    .opacity(0.16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity,
+                           alignment: .bottomTrailing)
+                    .offset(x: 38, y: -112)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .id(store.selectedFamily)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.22),
+                               value: store.selectedFamily)
                 VStack(spacing: 0) {
                     // 草图定版悬浮顶栏：不用系统导航栏材质条，
                     // 历史 | 模型胶囊 | 全部产物角标 + 渐变齿轮
