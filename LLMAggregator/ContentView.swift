@@ -2083,9 +2083,7 @@ struct WebCodeDeliveryCard: View {
     let family: AIFamily?
     var autoFollow: Bool = false
 
-    @EnvironmentObject private var store: ChatStore
     @State private var showFullCode = false
-    @State private var shareFile: ShareFile?
 
     private var accent: Color { family?.primary ?? Color(red: 0.435, green: 0.365, blue: 0.941) }
     private var accent2: Color { family?.secondary ?? Color(red: 0.557, green: 0.439, blue: 0.988) }
@@ -2210,15 +2208,6 @@ struct WebCodeDeliveryCard: View {
                     .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
                 }
                 .buttonStyle(WebDeliverButtonStyle())
-
-                webActionButton("复制") {
-                    UIPasteboard.general.string = code
-                    store.showToast("已复制")
-                }
-
-                webActionButton("下载") {
-                    downloadCode()
-                }
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -2239,50 +2228,6 @@ struct WebCodeDeliveryCard: View {
         .fullScreenCover(isPresented: $showFullCode) {
             FullCodeView(title: title, code: code, family: family, typeText: label)
         }
-        .sheet(item: $shareFile) { file in
-            ShareSheet(items: [file.url])
-        }
-    }
-
-    private func webActionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(.primary)
-                .frame(height: 40)
-                .padding(.horizontal, 14)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(mutedFill))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: 1)
-                }
-        }
-        .buttonStyle(WebDeliverButtonStyle())
-    }
-
-    private func downloadCode() {
-        let ext: String
-        switch lang.lowercased() {
-        case "js", "javascript": ext = "js"
-        case "ts", "typescript": ext = "ts"
-        case "py", "python": ext = "py"
-        case "css": ext = "css"
-        case "json": ext = "json"
-        case "html", "htm": ext = "html"
-        case "swift": ext = "swift"
-        case "kotlin": ext = "kt"
-        case "java": ext = "java"
-        case "go": ext = "go"
-        case "rs", "rust": ext = "rs"
-        case "sh", "bash": ext = "sh"
-        default: ext = "txt"
-        }
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("code-delivery.\(ext)")
-        try? Data(code.utf8).write(to: url, options: .atomic)
-        shareFile = ShareFile(url: url)
-        store.showToast("已开始下载")
     }
 }
 
@@ -2291,10 +2236,15 @@ struct WebHTMLDeliveryCard: View {
     let family: AIFamily?
     var autoFollow: Bool = false
 
-    @EnvironmentObject private var store: ChatStore
+    private enum HTMLMode {
+        case code
+        case preview
+    }
+
+    @State private var mode: HTMLMode = .code
+    @State private var previewLoaded = false
+    @State private var showFullCode = false
     @State private var showPreview = false
-    @State private var showSource = false
-    @State private var shareFile: ShareFile?
 
     private var accent: Color { family?.primary ?? Color(red: 0.435, green: 0.365, blue: 0.941) }
     private var accent2: Color { family?.secondary ?? Color(red: 0.557, green: 0.439, blue: 0.988) }
@@ -2315,8 +2265,8 @@ struct WebHTMLDeliveryCard: View {
         return String(value.prefix(80)) + " · 网页交付"
     }
 
-    private var isCompleteHTML: Bool {
-        code.suffix(4096).range(of: "</html>", options: .caseInsensitive) != nil
+    private var stageHeight: CGFloat {
+        min(560, UIScreen.main.bounds.height * 0.62)
     }
 
     private var panelColor: Color {
@@ -2345,176 +2295,336 @@ struct WebHTMLDeliveryCard: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
+            htmlHeader
+                .padding(EdgeInsets(top: 2, leading: 3, bottom: 10, trailing: 3))
+
+            segmentedTabs
+                .padding(.bottom, 10)
+
+            switch mode {
+            case .code:
+                codePane
+            case .preview:
+                previewPane
+            }
+
+            Button {
+                if mode == .code {
+                    showFullCode = true
+                } else {
+                    showPreview = true
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 15, weight: .bold))
+                    Text("全屏")
+                }
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(height: 42)
+                .background(
+                    LinearGradient(colors: [accent, accent2],
+                                   startPoint: .topLeading,
+                                   endPoint: .bottomTrailing)
+                )
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(height: 1)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
+            }
+            .buttonStyle(WebDeliverButtonStyle())
+            .padding(.top, 10)
+        }
+        .padding(10)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(panelColor)
+                RoundedRectangle(cornerRadius: 26, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            stops: [
+                                .init(color: accent.opacity(0.20), location: 0),
+                                .init(color: .clear, location: 0.46)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+            }
+        }
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(0.42))
+                .frame(height: 1)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(accent.opacity(0.34), lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: Color.black.opacity(0.24), radius: 21, y: 9)
+        .fullScreenCover(isPresented: $showPreview) {
+            HTMLPreviewView(title: title, html: code, family: family)
+        }
+        .fullScreenCover(isPresented: $showFullCode) {
+            FullCodeView(title: title, code: code, family: family, typeText: "HTML")
+        }
+    }
+
+    private var htmlHeader: some View {
+        HStack(alignment: .center, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(LinearGradient(colors: [accent, accent2],
+                                         startPoint: .topLeading,
+                                         endPoint: .bottomTrailing))
+                    .frame(width: 38, height: 38)
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.55))
+                            .frame(height: 1)
+                            .padding(.horizontal, 5)
+                    }
+                    .shadow(color: Color.black.opacity(0.25), radius: 9, y: 4)
+                Image(systemName: "globe")
+                    .font(.system(size: 19, weight: .bold))
+                    .foregroundStyle(.white)
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
                 Text(title)
-                    .font(.system(size: 16.5, weight: .bold))
-                    .foregroundStyle(.primary)
+                    .font(.system(size: 15.5, weight: .bold))
+                    .lineSpacing(0.46)
+                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: 6) {
+
+                HStack(spacing: 5) {
                     Text("HTML")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
                         .background(
                             LinearGradient(colors: [accent, accent2],
                                            startPoint: .topLeading,
                                            endPoint: .bottomTrailing)
                         )
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                    HStack(spacing: 4) {
+                        ZStack {
+                            Circle()
+                                .fill(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.18))
+                                .frame(width: 12, height: 12)
+                            Circle()
+                                .fill(Color(red: 0.204, green: 0.827, blue: 0.600))
+                                .frame(width: 6, height: 6)
+                        }
+                        Text("可运行")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    .foregroundStyle(liveTextColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.16))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color(red: 0.204, green: 0.827, blue: 0.600).opacity(0.42),
+                                          lineWidth: 1)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
                     Text(fmtFileSize(code.utf8.count))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
                         .background(mutedFill)
                         .overlay {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .strokeBorder(borderColor, lineWidth: 1)
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 13)
-            .padding(.top, 11)
-            .padding(.bottom, 9)
-
-            if isCompleteHTML {
-                DeferredWebPreview(html: code, family: family, height: 340, cardChrome: false)
-                    .frame(maxWidth: .infinity)
-            } else {
-                CodeTextView(
-                    code: code,
-                    autoFollow: autoFollow,
-                    initialFollow: true,
-                    fontSize: 12.5,
-                    textColor: UIColor(red: 0xC9 / 255, green: 0xE7 / 255, blue: 0xFF / 255, alpha: 1),
-                    textInsets: UIEdgeInsets(top: 13, left: 15, bottom: 13, right: 15),
-                    lineHeightMultiple: 1.65,
-                    showsScrollIndicator: false
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: 340)
-                .background(Color(UIColor(red: 8 / 255, green: 10 / 255, blue: 22 / 255, alpha: 0.82)))
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 7) {
-                    fullScreenButton
-                    sourceButton
-                    copyButton
-                    downloadButton
-                }
-                VStack(spacing: 7) {
-                    fullScreenButton
-                    HStack(spacing: 7) {
-                        sourceButton
-                        copyButton
-                        downloadButton
-                        Spacer(minLength: 0)
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
         }
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(panelColor))
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color.white.opacity(0.30))
-                .frame(height: 1)
+    }
+
+    private var segmentedTabs: some View {
+        HStack(spacing: 4) {
+            tabButton(.code, label: "代码")
+            tabButton(.preview, label: "预览")
         }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(mutedFill))
         .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .strokeBorder(borderColor, lineWidth: 1)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: Color.black.opacity(0.22), radius: 17, y: 7)
-        .fullScreenCover(isPresented: $showPreview) {
-            HTMLPreviewView(title: title, html: code, family: family)
-        }
-        .fullScreenCover(isPresented: $showSource) {
-            FullCodeView(title: title, code: code, family: family, typeText: "HTML")
-        }
-        .sheet(item: $shareFile) { file in
-            ShareSheet(items: [file.url])
-        }
+        .shadow(color: Color.black.opacity(0.18), radius: 13, y: 5)
     }
 
-    private var fullScreenButton: some View {
-        Button {
-            showPreview = true
+    private func tabButton(_ target: HTMLMode, label: String) -> some View {
+        let selected = mode == target
+        return Button {
+            withAnimation(.easeOut(duration: 0.15)) {
+                mode = target
+                if target == .preview { previewLoaded = true }
+            }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 15, weight: .bold))
-                Text("全屏")
-            }
-            .font(.system(size: 13.5, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .frame(minWidth: 104, minHeight: 40)
-            .background(
-                LinearGradient(colors: [accent, accent2],
-                               startPoint: .topLeading,
-                               endPoint: .bottomTrailing)
-            )
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color.white.opacity(0.45))
-                    .frame(height: 1)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
-        }
-        .buttonStyle(WebDeliverButtonStyle())
-    }
-
-    private var sourceButton: some View {
-        ghostButton("源码") { showSource = true }
-    }
-
-    private var copyButton: some View {
-        ghostButton("复制") {
-            UIPasteboard.general.string = code
-            store.showToast("已复制")
-        }
-    }
-
-    private var downloadButton: some View {
-        ghostButton("下载") { downloadHTML() }
-    }
-
-    private func ghostButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13.5, weight: .bold))
-                .foregroundStyle(.primary)
-                .frame(height: 40)
-                .padding(.horizontal, 14)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(mutedFill))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: 1)
+            Text(label)
+                .font(.system(size: 14.5, weight: .bold))
+                .foregroundStyle(selected ? Color.white : Color.secondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 38)
+                .background {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(LinearGradient(colors: [accent, accent2],
+                                                 startPoint: .topLeading,
+                                                 endPoint: .bottomTrailing))
+                            .overlay(alignment: .top) {
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.50))
+                                    .frame(height: 1)
+                                    .padding(.horizontal, 5)
+                            }
+                            .shadow(color: Color.black.opacity(0.25), radius: 10, y: 4)
+                    }
                 }
         }
         .buttonStyle(WebDeliverButtonStyle())
     }
 
-    private func downloadHTML() {
-        let invalid = CharacterSet(charactersIn: "\\/:*?\"<>|")
-        let base = title
-            .components(separatedBy: invalid)
-            .joined(separator: "_")
-        let filename = String(base.prefix(80)).isEmpty ? "网页交付" : String(base.prefix(80))
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("\(filename).html")
-        try? Data(code.utf8).write(to: url, options: .atomic)
-        shareFile = ShareFile(url: url)
-        store.showToast("已开始下载")
+    private var codePane: some View {
+        CodeTextView(
+            code: code,
+            autoFollow: autoFollow,
+            initialFollow: true,
+            fontSize: 12.5,
+            textColor: UIColor(red: 0xC9 / 255, green: 0xE7 / 255, blue: 0xFF / 255, alpha: 1),
+            textInsets: UIEdgeInsets(top: 13, left: 15, bottom: 13, right: 15),
+            lineHeightMultiple: 1.65,
+            showsScrollIndicator: true
+        )
+        .frame(maxWidth: .infinity)
+        .frame(height: stageHeight)
+        .background(codeBackgroundColor)
+        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+    }
+
+    private var previewPane: some View {
+        VStack(spacing: 0) {
+            browserChrome
+            if previewLoaded {
+                DeferredWebPreview(html: code, family: family,
+                                   height: stageHeight, cardChrome: false)
+            } else {
+                Rectangle()
+                    .fill(Color.white)
+                    .frame(height: stageHeight)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .strokeBorder(browserBorderColor, lineWidth: 1)
+        }
+        .shadow(color: Color.black.opacity(0.18), radius: 13, y: 5)
+    }
+
+    private var browserChrome: some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 5) {
+                Circle().fill(Color(red: 0.988, green: 0.443, blue: 0.522)).frame(width: 8, height: 8)
+                Circle().fill(Color(red: 0.984, green: 0.749, blue: 0.141)).frame(width: 8, height: 8)
+                Circle().fill(Color(red: 0.204, green: 0.827, blue: 0.600)).frame(width: 8, height: 8)
+            }
+
+            Text("网页预览")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(browserTextColor)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+                .padding(.horizontal, 10)
+                .background(addressFill)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+            Text("↻")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(browserTextColor)
+                .frame(width: 12, height: 16)
+        }
+        .padding(.horizontal, 11)
+        .frame(height: 34)
+        .background(chromeBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(chromeDivider)
+                .frame(height: 1)
+        }
+    }
+
+    private var liveTextColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.431, green: 0.906, blue: 0.718, alpha: 1)
+                : UIColor(red: 0.039, green: 0.490, blue: 0.310, alpha: 1)
+        })
+    }
+
+    private var codeBackgroundColor: Color {
+        Color(UIColor(red: 20 / 255, green: 23 / 255, blue: 46 / 255, alpha: 1))
+    }
+
+    private var browserBorderColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.20)
+                : UIColor(red: 20 / 255, green: 22 / 255, blue: 48 / 255, alpha: 0.14)
+        })
+    }
+
+    private var browserTextColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0.784, green: 0.796, blue: 0.894, alpha: 1)
+                : UIColor(red: 0.337, green: 0.357, blue: 0.471, alpha: 1)
+        })
+    }
+
+    private var addressFill: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.10)
+                : UIColor(red: 20 / 255, green: 22 / 255, blue: 48 / 255, alpha: 0.07)
+        })
+    }
+
+    private var chromeDivider: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.10)
+                : UIColor(red: 20 / 255, green: 22 / 255, blue: 48 / 255, alpha: 0.09)
+        })
+    }
+
+    private var chromeBackground: Color {
+        Color(UIColor { traits in
+            if traits.userInterfaceStyle == .dark {
+                return UIColor(red: 34 / 255, green: 36 / 255, blue: 62 / 255, alpha: 0.96)
+            }
+            return UIColor(red: 238 / 255, green: 240 / 255, blue: 250 / 255, alpha: 0.92)
+        })
     }
 }
 
@@ -4184,11 +4294,8 @@ struct FullCodeView: View {
     var family: AIFamily? = nil
     var typeText: String = "代码"
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
 
     var body: some View {
-        // 与 HTML 全屏同一套交付标题栏：标题栏独立一排（窄时两排），
-        // 代码在标题栏下面开始，宿主元素不叠加覆盖代码顶部。
         VStack(spacing: 0) {
             DeliveryHeader(
                 title: title, typeText: typeText,
@@ -4196,17 +4303,8 @@ struct FullCodeView: View {
                 metaText: fmtFileSize(code.utf8.count),
                 family: family,
                 titleFont: .system(size: 16.5, weight: .bold)) {
-                HStack(spacing: 6) {
-                    DeliveryActionButton(
-                        title: copied ? "已复制" : "全选复制",
-                        systemImage: copied ? "checkmark" : "doc.on.doc",
-                        family: family, prominent: true) {
-                        UIPasteboard.general.string = code
-                        copied = true
-                    }
-                    DeliveryActionButton(title: "关闭", systemImage: "xmark",
-                                         family: family) { dismiss() }
-                }
+                DeliveryActionButton(title: "关闭", systemImage: "xmark",
+                                     family: family) { dismiss() }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
