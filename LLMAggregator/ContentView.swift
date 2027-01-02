@@ -15,7 +15,7 @@ import ImageIO
 /// 各弹窗共用同一套边距/圆角/内衬，卡片宽度一律撑满可用宽并居中，
 /// 不再各处写死不同的 padding 导致左右不对齐、看着别扭。
 enum AppLayout {
-    static let pageMargin: CGFloat = 14        // 聊天左右边距（草图 .chat padding 10px 14px 18px）
+    static let pageMargin: CGFloat = 14        // 聊天左右边距（网页 .chat padding:16px 14px）
     static let bubblePaddingH: CGFloat = 15    // 气泡左右内衬（草图 .bubble padding 12px 15px）
     static let bubblePaddingV: CGFloat = 12
     static let cardPadding: CGFloat = 16       // 产物卡内衬
@@ -23,7 +23,7 @@ enum AppLayout {
     static let cardRadius: CGFloat = 24
     static let innerRadius: CGFloat = 18       // 气泡内代码卡
     static let previewRadius: CGFloat = 16     // 预览框
-    static let avatarSize: CGFloat = 30
+    static let avatarSize: CGFloat = 36       // 网页 .msg 头像 s36；36+gap8=44 也是 .col 预留宽度
     static let avatarGap: CGFloat = 8       // 草图 .msg gap 8px
     /// 产物页内容最大宽：手机上撑满边距内宽度，大屏居中不拉散
     static let contentMaxWidth: CGFloat = 560
@@ -373,16 +373,16 @@ struct AmbientBackground: View, Equatable {
                 colors: [family.secondary.opacity(colorScheme == .dark ? 0.26 : 0.16),
                          Color.clear],
                 center: .bottomTrailing, startRadius: 0, endRadius: 460)
-            // 背景氛围立绘保留全身（大肥鱼用全身素材，不用大头头像）：
-            // 右下角淡显，静态图层不参与滚动重绘
+            // 网页 .bg-char：宽 230、right:-38、bottom:118、透明度 0.16。
+            // 只保留这一层全身立绘；外层不要再叠加第二张。
             Image(family.backgroundAssetName)
                 .resizable()
                 .scaledToFit()
-                .frame(height: 340)
-                .opacity(colorScheme == .dark ? 0.16 : 0.13)
+                .frame(width: 230)
+                .opacity(0.16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity,
                        alignment: .bottomTrailing)
-                .offset(x: 36, y: 24)
+                .offset(x: 38, y: -118)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -602,9 +602,9 @@ struct LiquidGlassIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.body.weight(.semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(family.readableTint)
-                .frame(width: 40, height: 40)
+                .frame(width: 38, height: 38)
                 .background { Circle().fill(LiquidGlass.solid) }
                 .overlay {
                     Circle().strokeBorder(
@@ -639,7 +639,7 @@ struct GradientGearButton: View {
                     startPoint: .topLeading, endPoint: .bottomTrailing))
                 .rotationEffect(.degrees(rotation))
                 .shadow(color: family.primary.opacity(0.45), radius: 4, y: 2)
-                .frame(width: 40, height: 40)
+                .frame(width: 38, height: 38)
                 .background {
                     Circle().fill(LiquidGlass.solid)
                     Circle().fill(LinearGradient(
@@ -952,22 +952,6 @@ struct ContentView: View {
         NavigationStack {
             ZStack {
                 AmbientBackground(family: store.selectedFamily).equatable()
-                // 网页版 .bg-char：右下角 16% 透明的当前 AI 全身立绘，
-                // 仅作氛围层，不拦截触摸、不参与消息布局。
-                Image(store.selectedFamily.assetName)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 230)
-                    .opacity(0.16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: .bottomTrailing)
-                    .offset(x: 38, y: -112)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    .id(store.selectedFamily)
-                    .transition(.opacity)
-                    .animation(.easeInOut(duration: 0.22),
-                               value: store.selectedFamily)
                 VStack(spacing: 0) {
                     // 草图定版悬浮顶栏：不用系统导航栏材质条，
                     // 历史 | 模型胶囊 | 全部产物角标 + 渐变齿轮
@@ -997,7 +981,8 @@ struct ContentView: View {
                              toast: toast,
                              focus: $composerFocused,
                              onSend: { store.send($0) },
-                             onStop: { store.stopGenerating() })
+                             onStop: { store.stopGenerating() },
+                             onAttach: { showToast("附件面板将在下一步对齐") })
                     .equatable()
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -1094,13 +1079,13 @@ struct ContentView: View {
     // 整个界面拉回老旧原生观感（主人反馈源码与草图差距大）。
 
     private var topBar: some View {
-        HStack(spacing: 7) {
-            LiquidGlassIconButton(systemImage: "list.bullet",
+        HStack(spacing: 6) {
+            LiquidGlassIconButton(systemImage: "line.3.horizontal",
                                   family: store.selectedFamily,
                                   label: "历史对话") { showHistory = true }
         Button { showModels = true } label: {
-            HStack(spacing: 8) {
-                FamilyAvatar(family: store.selectedFamily, size: 34)
+            HStack(spacing: 6) {
+                FamilyAvatar(family: store.selectedFamily, size: 36)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(store.selectedFamily.nickname)
@@ -1129,20 +1114,30 @@ struct ContentView: View {
                     RatioBadge(ratio: store.currentConfig.currentRatio,
                                compact: true)
                     HStack(spacing: 2) {
-                        Text("思考 \(store.currentThinkingEffort?.label ?? "默认")")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                        Text("思考")
+                            .foregroundStyle(.primary.opacity(0.82))
+                        Text(store.currentThinkingEffort?.label ?? "默认")
+                            .fontWeight(.heavy)
+                            .foregroundStyle(store.selectedFamily.readableTint)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(store.selectedFamily.readableTint)
                     }
+                    .font(.system(size: 11.5, weight: .semibold))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background {
+                        Capsule().fill(Color(UIColor { traits in
+                            traits.userInterfaceStyle == .dark
+                                ? UIColor.white.withAlphaComponent(0.16)
+                                : UIColor(white: 0, alpha: 0.09)
+                        }))
+                    }
                 }
                 .layoutPriority(1)
             }
-            .padding(.leading, 6)
-            .padding(.trailing, 9)
+            .padding(.leading, 5)
+            .padding(.trailing, 8)
             .padding(.vertical, 5)
             .frame(minWidth: 0, maxWidth: .infinity)
             .frame(height: 52)
@@ -1155,7 +1150,7 @@ struct ContentView: View {
                              store.selectedFamily.secondary.opacity(0.16)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
             }
-            .shadow(color: Color.black.opacity(0.26), radius: 16, y: 7)
+            .shadow(color: Color.black.opacity(0.26), radius: 22, y: 10)
             .shadow(color: store.selectedFamily.primary.opacity(0.22),
                     radius: 7, y: 2)
             .contentShape(RoundedRectangle(cornerRadius: 27, style: .continuous))
@@ -1164,7 +1159,7 @@ struct ContentView: View {
         .accessibilityLabel("选择模型，\(store.currentModel.isEmpty ? "未选模型" : prettyModelText(store.currentModel))")
         // 全部产物带数量角标；新对话在历史抽屉右上角
         ZStack(alignment: .topTrailing) {
-            LiquidGlassIconButton(systemImage: "square.stack.3d.up",
+            LiquidGlassIconButton(systemImage: "square.grid.2x2",
                                   family: store.selectedFamily,
                                   label: "全部产物") { showArtifacts = true }
             if artifactBadgeCount > 0 {
@@ -1189,7 +1184,7 @@ struct ContentView: View {
         }
         GradientGearButton(family: store.selectedFamily) { showSettings = true }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.top, 8)
         .padding(.bottom, 6)
     }
@@ -1264,7 +1259,7 @@ struct ContentView: View {
                             }
                     }
                     .padding(.horizontal, AppLayout.pageMargin)
-                    .padding(.top, 10)
+                    .padding(.top, 16)
                     .padding(.bottom, 18)
                     .frame(maxWidth: AppLayout.contentMaxWidth)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -1509,7 +1504,7 @@ struct ContentView: View {
     private var typingRow: some View {
         HStack(alignment: .top, spacing: 10) {
             // 生成中头像冻结为这条消息当时的 AI，中途切换不换脸
-            MessageFamilyAvatar(family: messages.last?.resolvedFamily, size: 30)
+            MessageFamilyAvatar(family: messages.last?.resolvedFamily, size: AppLayout.avatarSize)
             ProgressView()
                 .controlSize(.small)
                 .padding(.top, 6)
@@ -1560,25 +1555,18 @@ struct FamilyStripView: View, Equatable {
 
     private func familyChip(_ family: AIFamily) -> some View {
         let selected = family == selectedFamily
-        let configured = configuredFamilies.contains(family)
         // 短按切换 / 长按只弹填写页：两个手势互斥（exclusively），
         // 长按一旦成立点按就被取消，松手不会补触发切换；以前是
         // Button + simultaneousGesture 长按并行触发，靠时间戳吞点按，
         // 时序一变就漏。拖动超过 12pt 长按与点按都取消（横滑头像条
         // 不误触）。不用 Button 是因为 Button 的点按无法与长按互斥。
         return VStack(spacing: 2) {
-            ZStack(alignment: .bottomTrailing) {
-                FamilyAvatar(family: family, size: 42)
-                    .scaleEffect(selected ? 1.1 : 1)
-                if configured {
-                    Circle().fill(.green)
-                        .frame(width: 10, height: 10)
-                        .overlay(Circle().strokeBorder(LiquidGlass.solidStrong, lineWidth: 2))
-                }
-            }
+            // 网页头像条没有“已配置”绿点；配置状态保留在数据层，不改变主页视觉。
+            FamilyAvatar(family: family, size: 42)
+                .scaleEffect(selected ? 1.1 : 1)
             Text(family.nickname)
                 .font(.system(size: 10.5, weight: .bold))
-                .foregroundStyle(selected ? family.readableTint : .primary)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.65)
             Text(family.originalName)
@@ -1629,11 +1617,28 @@ struct ComposerView: View, Equatable {
     var focus: FocusState<Bool>.Binding
     let onSend: (String) -> Void
     let onStop: () -> Void
+    let onAttach: () -> Void
     @State private var draft = ""
 
     var body: some View {
         // 草图 composer-wrap padding 6/12/10；toast 在顶部居中（见 ContentView）
         HStack(alignment: .bottom, spacing: 8) {
+                Button(action: onAttach) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.primary.opacity(0.78))
+                        .frame(width: 42, height: 42)
+                        .background {
+                            Circle().fill(Color(UIColor { traits in
+                                traits.userInterfaceStyle == .dark
+                                    ? UIColor.white.withAlphaComponent(0.07)
+                                    : UIColor(white: 0, alpha: 0.05)
+                            }))
+                        }
+                        .overlay { Circle().strokeBorder(LiquidGlass.edge, lineWidth: 1) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("添加附件")
                 TextField("给\(family.nickname)发消息…", text: $draft, axis: .vertical)
                     .font(.system(size: 16.5))
                     .lineLimit(1...6)
@@ -1695,7 +1700,7 @@ struct ComposerView: View, Equatable {
                 }
             }
             .padding(7)
-            .liquidGlass(family: family, cornerRadius: 28)
+            .liquidGlass(family: nil, cornerRadius: 28)
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 10)
@@ -4636,7 +4641,7 @@ struct RatioBadge: View {
                 Text(ratio.map { "倍率 \(ProviderConfig.ratioText($0))" } ?? "倍率 未知")
                     .font(.system(size: 10.5, weight: .heavy))
                     .lineLimit(1)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 2.5)
                     .background {
                         Capsule().fill(LinearGradient(
