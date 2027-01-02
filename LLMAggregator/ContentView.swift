@@ -1489,7 +1489,7 @@ struct ContentView: View {
             Text(store.selectedFamily.tagline)
                 .font(.app(.subheadline))
                 .foregroundStyle(.secondary)
-            if !store.isConfigured {
+            if !store.canChat {
                 LiquidGlassPrimaryButton(title: "去设置 API",
                                          family: store.selectedFamily) {
                     showSettings = true
@@ -1733,6 +1733,9 @@ struct MessageRow: View, Equatable {
             && a.message.durationSeconds == b.message.durationSeconds
             && a.message.thinkingEffort == b.message.thinkingEffort
             && a.message.thinkingEffortRecorded == b.message.thinkingEffortRecorded
+            && a.message.actualCost == b.message.actualCost
+            && a.message.balanceAfter == b.message.balanceAfter
+            && a.message.costRecorded == b.message.costRecorded
             && a.generationStartedAt == b.generationStartedAt
             && a.codeAutoFollow == b.codeAutoFollow
     }
@@ -1753,7 +1756,7 @@ struct MessageRow: View, Equatable {
         if message.role == .user {
             HStack(alignment: .bottom, spacing: 8) {
                 Spacer(minLength: 40)
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .trailing, spacing: 8) {
                     // 主人气泡上方写名字，与 AI 气泡上方外号行对齐
                     // （主人 2027-01-02 反馈：我的气泡上面没写名字）
                     Text("主人")
@@ -1775,37 +1778,45 @@ struct MessageRow: View, Equatable {
                             topLeadingRadius: 20, bottomLeadingRadius: 20,
                             bottomTrailingRadius: 20, topTrailingRadius: 7,
                             style: .continuous)
+                        shape.fill(UserBubble.gradient)
+                        // 对应网页 inset 顶部高光；只压很薄一层，不把彩虹洗白。
                         shape.fill(LinearGradient(
-                            colors: UserBubble.rainbow,
-                            startPoint: .leading, endPoint: .trailing))
-                        shape.fill(LinearGradient(
-                            colors: [Color.white.opacity(0.30),
-                                     Color.white.opacity(0.06),
-                                     Color.clear],
-                            startPoint: .top, endPoint: .bottom))
+                            colors: [Color.white.opacity(0.18), Color.clear],
+                            startPoint: .top, endPoint: .center))
                     }
-                    .shadow(color: Color.purple.opacity(0.35), radius: 14, y: 6)
+                    .shadow(color: Color(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255).opacity(0.35),
+                            radius: 14, y: 6)
                 }
             }
         } else {
             HStack(alignment: .top, spacing: AppLayout.avatarGap) {
                 MessageFamilyAvatar(family: family, size: AppLayout.avatarSize)
                     .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 7) {
+                VStack(alignment: .leading, spacing: 8) {
+                    // 网页 .msg-head：外号 + 原名 + 模型 chip + 思考渐变 chip + 耗时 chip，
+                    // 放不下时整颗换行，不压缩模型名。
+                    FlowLayout(spacing: 7, lineSpacing: 5) {
                         Text(family?.nickname ?? "AI")
                             .font(.system(size: 14.5, weight: .bold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                            .layoutPriority(1)
-                        thinkingBadge
+                        if let originalName = family?.originalName, !originalName.isEmpty {
+                            Text(originalName)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                         if let model = message.model, !model.isEmpty {
                             ModelNameView(model: model, family: family,
-                                          fontSize: 12, flat: true, compact: true)
-                                .layoutPriority(-1)
+                                          fontSize: 10.5, flat: true, compact: true)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2.5)
+                                .background(metaChipFill)
+                                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
+                        thinkingBadge
                         durationLabel
-                        Spacer(minLength: 0)
+                        costLabel
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Group {
@@ -1827,20 +1838,6 @@ struct MessageRow: View, Equatable {
                     .padding(.horizontal, AppLayout.bubblePaddingH)
                     .padding(.vertical, AppLayout.bubblePaddingV)
                     .background { assistantBubble }
-                    .overlay {
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 7, bottomLeadingRadius: 20,
-                            bottomTrailingRadius: 20, topTrailingRadius: 20,
-                            style: .continuous)
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.35),
-                                             readable.opacity(0.18),
-                                             LiquidGlass.edge],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing),
-                                lineWidth: 0.9)
-                    }
                     .shadow(color: Color.black.opacity(0.16), radius: 13, y: 5)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1879,53 +1876,107 @@ struct MessageRow: View, Equatable {
         }
     }
 
-    /// 回复耗时（气泡上方名字行）：生成中实时走已用时，完成后固定总耗时；
-    /// 旧历史没有耗时数据就不显示，绝不编造。续写时已用时在原耗时上累加。
+    /// 回复耗时（气泡上方名字行）：对齐网页 `.meta-chip.secs`，
+    /// 生成中实时走已用时，完成后固定总耗时；旧历史没有耗时数据就不显示。
     @ViewBuilder
     private var durationLabel: some View {
         if let startedAt = generationStartedAt {
             TimelineView(.periodic(from: startedAt, by: 0.1)) { context in
                 let elapsed = (message.durationSeconds ?? 0)
                     + max(0, context.date.timeIntervalSince(startedAt))
-                Label(dispDuration(elapsed), systemImage: "clock")
-                    .font(.app(.caption))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                durationChipText(String(format: "%.1fs", elapsed))
             }
         } else if let duration = message.durationSeconds, duration > 0 {
-            Label(dispDuration(duration), systemImage: "clock")
-                .font(.app(.caption))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            durationChipText(String(format: "%.1fs", duration))
         }
     }
 
-    /// 助手气泡：液态玻璃——草图同款低 alpha tint（无模糊）+ 家族色
-    /// 氛围渐变 + 顶部内高光，完整四角大圆角，正文高对比。
-    /// 帧率靠 MessageRow Equatable 只重绘当前气泡，不靠去掉磨砂。
+    /// 服务端真实扣费胶囊：对齐网页 `.meta-chip.cost`。
+    /// 只有 `/api/me/chat` 明确回传 cost 后才显示；直连模式不估算、不编造。
+    @ViewBuilder
+    private var costLabel: some View {
+        if message.costRecorded == true {
+            Text(costText)
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(costTextColor)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2.5)
+                .background(costFill)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(costStroke, lineWidth: 1)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+    }
+
+    private var costText: String {
+        guard let actualCost = message.actualCost else { return "扣费未知" }
+        var text = "扣 \(webMoney(actualCost))"
+        if let balanceAfter = message.balanceAfter {
+            text += " · 余 \(webMoney(balanceAfter, digits: 4))"
+        }
+        return text
+    }
+
+    private var costTextColor: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(red: 0x6E / 255, green: 0xE7 / 255, blue: 0xB7 / 255, alpha: 1)
+                : UIColor(red: 0x0A / 255, green: 0x7D / 255, blue: 0x4F / 255, alpha: 1)
+        })
+    }
+
+    private var costFill: Color {
+        Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255, opacity: 0.16)
+    }
+
+    private var costStroke: Color {
+        Color(red: 52 / 255, green: 211 / 255, blue: 153 / 255, opacity: 0.45)
+    }
+
+    /// 助手气泡：严格对齐网页 `.bubble`——深色白 8%、浅色白 72%，
+    /// 1px 自适应玻璃描边；不再额外叠家族色渐变，避免和网页相比发彩、发脏。
     private var assistantBubble: some View {
-        // 草图 ai bubble：radius20、左上 7
         let shape = UnevenRoundedRectangle(
             topLeadingRadius: 7, bottomLeadingRadius: 20,
             bottomTrailingRadius: 20, topTrailingRadius: 20,
             style: .continuous)
-        return ZStack {
-            // 草图材质：气泡无 backdrop 模糊，浅色白72% / 深色白8%极淡
-            // tint 透出氛围色；旧版 regularMaterial+实底太白太实。
-            shape.fill(Color(UIColor { traits in
+        return shape.fill(Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 1, alpha: 0.08)
+                : UIColor(white: 1, alpha: 0.72)
+        }))
+        .overlay {
+            shape.strokeBorder(Color(UIColor { traits in
                 traits.userInterfaceStyle == .dark
-                    ? UIColor(white: 1, alpha: 0.08)
-                    : UIColor(white: 1, alpha: 0.72)
-            }))
-            shape.fill(LinearGradient(
-                stops: [
-                    .init(color: Color.white.opacity(0.36), location: 0),
-                    .init(color: primary.opacity(0.20), location: 0.4),
-                    .init(color: secondary.opacity(0.07), location: 0.75),
-                    .init(color: Color.clear, location: 1),
-                ],
-                startPoint: .topLeading, endPoint: .bottomTrailing))
+                    ? UIColor.white.withAlphaComponent(0.16)
+                    : UIColor(red: 30 / 255, green: 32 / 255, blue: 70 / 255, alpha: 0.12)
+            }), lineWidth: 1)
         }
+    }
+
+    /// 网页 `.meta-chip` 的中性胶囊底：深色 panel2 = 白 7%，浅色为深蓝黑 5%。
+    private var metaChipFill: Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor.white.withAlphaComponent(0.07)
+                : UIColor(red: 20 / 255, green: 22 / 255, blue: 50 / 255, alpha: 0.05)
+        })
+    }
+
+    private func durationChipText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(metaChipFill)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 }
 

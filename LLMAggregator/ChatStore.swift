@@ -283,6 +283,12 @@ final class ChatStore: ObservableObject {
     }
     var isConfigured: Bool { currentConfig.isConfigured && !currentModel.isEmpty }
 
+    /// 登录账号走服务端 `/api/me/chat` 时，密钥/地址由服务端保存，
+    /// 本机只要求已选模型；游客和本地模式仍要求完整直连配置。
+    var canChat: Bool {
+        isLoggedIn ? !currentModel.isEmpty : isConfigured
+    }
+
     var visibleConversations: [Conversation] {
         conversations.filter { !$0.isDeleted }.sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -672,7 +678,7 @@ final class ChatStore: ObservableObject {
         continueMessageID = nil
         persistAndPush()
 
-        guard isConfigured else {
+        guard canChat else {
             appendAssistant("还没填接口地址/密钥或没选模型哦，去设置里填好就能聊啦～", to: convID)
             return
         }
@@ -723,13 +729,19 @@ final class ChatStore: ObservableObject {
                     family = originalFamily
                     // 续写也用原来那家的接口/模型接着写，不让别家顶着旧头像说话
                     if mode == .multi {
-                        guard let p = providers[originalFamily], p.isConfigured else {
-                            continueMessageID = continuing
-                            showToast("\(originalFamily.nickname)的 API 还没填好，续写不了哦")
-                            return
+                        if isLoggedIn {
+                            // 服务端计费模式不依赖本机密钥完整；强度等本地 UI
+                            // 状态仍从对应家族配置读，缺失时按默认。
+                            cfg = providers[originalFamily] ?? ProviderConfig()
+                        } else {
+                            guard let p = providers[originalFamily], p.isConfigured else {
+                                continueMessageID = continuing
+                                showToast("\(originalFamily.nickname)的 API 还没填好，续写不了哦")
+                                return
+                            }
+                            cfg = p
                         }
-                        cfg = p
-                        model = (original.model?.isEmpty == false ? original.model! : p.model)
+                        model = (original.model?.isEmpty == false ? original.model! : cfg.model)
                     } else if let originalModel = original.model, !originalModel.isEmpty {
                         model = originalModel
                     }
@@ -777,27 +789,51 @@ final class ChatStore: ObservableObject {
         generationStartedAt = startedAt
 
         var rounds = 0
+        // 服务端计费可能在自动续写时按轮回传 cost：多轮累加；任一轮缺少
+        // 真实金额则整条消息显示「扣费未知」，余额取最后一次回包。
+        var costEvents = 0
+        var costUnknown = false
+        var costSum = 0.0
+        var balanceAfter: Double?
         while rounds < 12 {
             rounds += 1
             let history = buildHistory(convID: convID, assistantID: assistantID, continuing: rounds > 1 || continuing != nil)
             do {
-                let finish = try await client.streamChat(
-                    base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history,
-                    thinkingEffort: effortBox.value,
-                    onThinkingUnsupported: { [weak self] in
-                        // 接口明确拒绝思考参数：后续续写轮次也切回默认，
-                        // 标记该模型不支持、气泡改记默认、明确提示主人
-                        effortBox.value = nil
-                        Task { @MainActor in
-                            guard let self else { return }
-                            self.setMessageThinkingEffort(nil, convID: convID, msgID: assistantID)
-                            self.markThinkingUnsupported(mode: generationMode, family: family,
-                                                         baseUrl: cfg.baseUrl, model: model)
-                            self.showToast("当前模型不支持调整思考强度，已按默认继续")
+                let finish: String
+                if isLoggedIn {
+                    let result = try await cloud.streamChat(
+                        token: cloudToken,
+                        provider: generationMode == .single ? "single" : family.rawValue,
+                        model: model,
+                        strength: effortBox.value?.rawValue ?? "default",
+                        messages: Array(history.suffix(40))
+                    ) { [weak self] delta in
+                        self?.appendDelta(delta, convID: convID, msgID: assistantID)
+                    }
+                    finish = result.finish
+                    costEvents += result.costEvents
+                    costUnknown = costUnknown || result.costUnknown
+                    costSum += result.actualCost
+                    if let balance = result.balanceAfter { balanceAfter = balance }
+                } else {
+                    finish = try await client.streamChat(
+                        base: cfg.baseUrl, key: cfg.apiKey, model: model, messages: history,
+                        thinkingEffort: effortBox.value,
+                        onThinkingUnsupported: { [weak self] in
+                            // 接口明确拒绝思考参数：后续续写轮次也切回默认，
+                            // 标记该模型不支持、气泡改记默认、明确提示主人
+                            effortBox.value = nil
+                            Task { @MainActor in
+                                guard let self else { return }
+                                self.setMessageThinkingEffort(nil, convID: convID, msgID: assistantID)
+                                self.markThinkingUnsupported(mode: generationMode, family: family,
+                                                             baseUrl: cfg.baseUrl, model: model)
+                                self.showToast("当前模型不支持调整思考强度，已按默认继续")
+                            }
+                        }) { [weak self] delta in
+                            // 只往线程安全缓冲里追加，不逐 token 建主线程任务
+                            self?.appendDelta(delta, convID: convID, msgID: assistantID)
                         }
-                    }) { [weak self] delta in
-                    // 只往线程安全缓冲里追加，不逐 token 建主线程任务
-                    self?.appendDelta(delta, convID: convID, msgID: assistantID)
                 }
                 // delta 回调在 streamChat 返回前已同步全部送达，
                 // 直接刷出缓冲即可（以前白等 120ms 才收尾）
@@ -835,6 +871,13 @@ final class ChatStore: ObservableObject {
             let elapsed = Date().timeIntervalSince(startedAt)
             conversations[i].messages[j].durationSeconds =
                 (conversations[i].messages[j].durationSeconds ?? 0) + elapsed
+            if costEvents > 0 {
+                conversations[i].messages[j].costRecorded = true
+                conversations[i].messages[j].actualCost = costUnknown
+                    ? nil
+                    : (costSum * 1e8).rounded() / 1e8
+                conversations[i].messages[j].balanceAfter = balanceAfter
+            }
         }
         setPartial(false, convID: convID, msgID: assistantID)
         if let i = conversations.firstIndex(where: { $0.id == convID }) {
@@ -1284,6 +1327,12 @@ final class ChatStore: ObservableObject {
                             md["thinkingEffort"] = m.thinkingEffort?.rawValue ?? "default"
                             md["thinkingEffortRecorded"] = true
                         }
+                        if m.costRecorded == true {
+                            md["costRecorded"] = true
+                            // 未知金额按网页语义保留 null/缺省，不能写 0 冒充免费。
+                            if let actualCost = m.actualCost { md["actualCost"] = actualCost }
+                            if let balanceAfter = m.balanceAfter { md["balanceAfter"] = balanceAfter }
+                        }
                         if m.isSystemNotice == true { md["isSystemNotice"] = true }
                         return md
                     }
@@ -1426,6 +1475,12 @@ final class ChatStore: ObservableObject {
                         || m["thinkingEffort"] != nil
                         ? true
                         : localMsg?.thinkingEffortRecorded,
+                    actualCost: (m["actualCost"] as? NSNumber)?.doubleValue
+                        ?? localMsg?.actualCost,
+                    balanceAfter: (m["balanceAfter"] as? NSNumber)?.doubleValue
+                        ?? localMsg?.balanceAfter,
+                    costRecorded: (m["costRecorded"] as? Bool)
+                        ?? localMsg?.costRecorded,
                     isSystemNotice: (m["isSystemNotice"] as? Bool) == true
                         ? true : localMsg?.isSystemNotice)
             }

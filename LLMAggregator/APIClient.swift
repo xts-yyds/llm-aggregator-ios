@@ -325,6 +325,96 @@ struct CloudClient {
         _ = try await call(path: "/api/me/\(kind)", method: "PUT", token: token, body: ["data": data])
     }
 
+    /// 服务端计费聊天的一轮 SSE 结果。
+    /// costEvents 为 0 表示这轮没有收到计费事件；任一轮缺少真实金额时，
+    /// 整条消息按网页语义显示「扣费未知」，不用本地倍率估算冒充。
+    struct ChatStreamResult {
+        var finish: String
+        var costEvents: Int
+        var costUnknown: Bool
+        var actualCost: Double
+        var balanceAfter: Double?
+    }
+
+    /// 与网页 `POST /api/me/chat` 对齐：服务端转发并按中转站余额计费，
+    /// 逐行解析 `data: {delta,cost,finish,error}`。
+    func streamChat(token: String, provider: String, model: String,
+                    strength: String, messages: [ChatMessage],
+                    onDelta: @escaping (String) -> Void) async throws -> ChatStreamResult {
+        guard let url = URL(string: Self.base + "/api/me/chat") else {
+            throw APIError.invalidBaseURL
+        }
+        let payload: [String: Any] = [
+            "provider": provider,
+            "model": model,
+            "strength": strength,
+            // 网页只发 user/assistant；续写用的 system 指令也归并成 user，
+            // 避免服务端/中转站对 system 角色处理不一致。
+            "messages": messages.map { msg -> [String: String] in
+                let role = msg.role == .assistant ? "assistant" : "user"
+                return ["role": role, "content": msg.content]
+            }
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Accept", forHTTPHeaderField: "text/event-stream")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.httpBody = body
+
+        let session = URLSession(configuration: .default)
+        let (bytes, response) = try await session.bytes(for: request)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            var text = ""
+            for try await line in bytes.lines { text += line }
+            throw APIError.http(status: http.statusCode, body: Self.extractError(text))
+        }
+
+        var finish = ""
+        var costEvents = 0
+        var costUnknown = false
+        var actualCost = 0.0
+        var balanceAfter: Double?
+
+        for try await line in bytes.lines {
+            guard line.hasPrefix("data:") else { continue }
+            let json = String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if json == "[DONE]" { break }
+            guard let data = json.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { continue }
+
+            if let delta = obj["delta"] as? String, !delta.isEmpty {
+                onDelta(delta)
+            }
+            if let cost = obj["cost"] as? [String: Any] {
+                costEvents += 1
+                if let value = cost["actualCost"] as? NSNumber {
+                    actualCost += value.doubleValue
+                } else {
+                    costUnknown = true
+                }
+                if let balance = cost["balanceAfter"] as? NSNumber {
+                    balanceAfter = balance.doubleValue
+                }
+            }
+            if let value = obj["finish"] as? String, !value.isEmpty {
+                finish = value
+            }
+            if let error = obj["error"] as? String, !error.isEmpty {
+                throw APIError.message(error)
+            }
+        }
+        return ChatStreamResult(finish: finish,
+                                costEvents: costEvents,
+                                costUnknown: costUnknown,
+                                actualCost: actualCost,
+                                balanceAfter: balanceAfter)
+    }
+
     /// 检测模型 + 实时读倍率（与网页后台/后台 APP 同一接口
     /// POST api/me/models）：服务端用地址/密钥拉模型列表并读
     /// 中转站倍率，只拉列表不耗对话额度。返回每模型倍率表；

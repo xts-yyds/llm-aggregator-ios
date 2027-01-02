@@ -198,21 +198,21 @@ enum AIFamily: String, CaseIterable, Codable, Identifiable {
 
 // MARK: - 主人（用户）气泡：固定彩虹色
 
-/// 主人回复气泡固定彩虹渐变，不随当前 AI / 回复的 AI 变化。
-/// 七色横向排满（红橙黄绿蓝靛紫），短气泡也能看到完整彩虹；
-/// 色阶取中明度，配近黑文字在每一色上对比度都 ≥5.9，深浅色模式都可读。
+/// 主人回复气泡固定使用网页版五色彩虹渐变，不随当前 AI / 回复的 AI 变化。
+/// 色标位置与网页 `.msg.user .bubble` 完全一致；白字 + 紫色投影。
 enum UserBubble {
-    static let rainbow: [Color] = [
-        Color(red: Double(0xFF) / 255, green: Double(0x8A) / 255, blue: Double(0x80) / 255),  // 红 #FF8A80
-        Color(red: Double(0xFF) / 255, green: Double(0xB7) / 255, blue: Double(0x4D) / 255),  // 橙 #FFB74D
-        Color(red: Double(0xFF) / 255, green: Double(0xF1) / 255, blue: Double(0x76) / 255),  // 黄 #FFF176
-        Color(red: Double(0x81) / 255, green: Double(0xC7) / 255, blue: Double(0x84) / 255),  // 绿 #81C784
-        Color(red: Double(0x64) / 255, green: Double(0xB5) / 255, blue: Double(0xF6) / 255),  // 蓝 #64B5F6
-        Color(red: Double(0x79) / 255, green: Double(0x86) / 255, blue: Double(0xCB) / 255),  // 靛 #7986CB
-        Color(red: Double(0xBA) / 255, green: Double(0x68) / 255, blue: Double(0xC8) / 255),  // 紫 #BA68C8
-    ]
-    /// 彩虹底上的文字色（固定近黑，不跟随深浅色模式翻白）
-    static let textColor = Color.black.opacity(0.88)
+    static let gradient = LinearGradient(
+        stops: [
+            .init(color: Color(red: 0xF4 / 255, green: 0x3F / 255, blue: 0x5E / 255), location: 0.00), // #f43f5e
+            .init(color: Color(red: 0xF5 / 255, green: 0x9E / 255, blue: 0x0B / 255), location: 0.26), // #f59e0b
+            .init(color: Color(red: 0x84 / 255, green: 0xCC / 255, blue: 0x16 / 255), location: 0.50), // #84cc16
+            .init(color: Color(red: 0x06 / 255, green: 0xB6 / 255, blue: 0xD4 / 255), location: 0.74), // #06b6d4
+            .init(color: Color(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255), location: 1.00)  // #8b5cf6
+        ],
+        startPoint: UnitPoint(x: 0.02, y: 0.18),
+        endPoint: UnitPoint(x: 0.98, y: 0.82))
+    /// 网页版彩虹气泡使用白色半粗体文字。
+    static let textColor = Color.white
 }
 
 // MARK: - 思考强度（每家单独保存；nil = 默认不指定，跟以前一样由模型自己定）
@@ -350,6 +350,11 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     /// 旧历史为 nil 表示没记录，气泡标「思考 · 默认（未记录）」——
     /// 可见标注、但不编造实际强度冒充记录。
     var thinkingEffortRecorded: Bool? = nil
+    /// 服务端 `/api/me/chat` 回传的本次真实扣费与扣费后余额。
+    /// 只有经过服务端计费链路的消息才会有；直连自带 Key 时保持 nil。
+    var actualCost: Double? = nil
+    var balanceAfter: Double? = nil
+    var costRecorded: Bool? = nil
     /// App 自己的提示（如未配置提醒），不是哪家 AI 的回复：
     /// 不借头像、也不标思考强度（可选字段，旧数据为 nil）
     var isSystemNotice: Bool? = nil
@@ -538,6 +543,30 @@ func dispDuration(_ seconds: Double) -> String {
     if s < 60 { return String(format: "%.1f秒", s) }
     let total = Int(s.rounded())
     return "\(total / 60)分\(total % 60)秒"
+}
+
+/// 与网页 fmtMoney 一致：最多保留 digits 位小数，去掉末尾 0，
+/// 但金额至少保留两位小数（1 -> $1.00，1.2 -> $1.20）。
+func webMoney(_ value: Double, digits: Int = 6) -> String {
+    let formatter = NumberFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.minimumFractionDigits = 0
+    formatter.maximumFractionDigits = digits
+    formatter.numberStyle = .decimal
+    formatter.usesGroupingSeparator = false
+    var s = formatter.string(from: NSNumber(value: value))
+        ?? String(format: "%.\(digits)f", value)
+    while s.last == "0" { s.removeLast() }
+    if s.hasSuffix(".") {
+        s.removeLast()
+        s += ".00"
+    } else if let dot = s.firstIndex(of: ".") {
+        let fractionCount = s.distance(from: s.index(after: dot), to: s.endIndex)
+        if fractionCount == 1 { s += "0" }
+    } else {
+        s += ".00"
+    }
+    return "$" + s
 }
 
 /// 对话名按第一句话自动精简：去掉寒暄/客套前缀、链接、代码块，整句完整作标题不截断
